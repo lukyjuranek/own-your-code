@@ -69,7 +69,8 @@ class DocumentListenerService(private val project: Project) : Disposable {
     }
 
     /**
-     * Expands the changed character range to full start/end lines and records that block.
+     * Expands the changed character range to full lines, then widens with [PythonishContextExpander]
+     * (indent + blank lines; Python-oriented, no brace matching), and records that block.
      */
     private fun flushRange(virtualFile: VirtualFile, doc: com.intellij.openapi.editor.Document, start: Int, end: Int) {
         if (!ProjectFileIndex.getInstance(project).isInContent(virtualFile)) return
@@ -81,8 +82,10 @@ class DocumentListenerService(private val project: Project) : Disposable {
         val startLine0 = doc.getLineNumber(safeStart)
         val anchorEnd = maxOf(safeStart, safeEnd - 1)
         val endLine0 = doc.getLineNumber(anchorEnd)
-        val lineStart = doc.getLineStartOffset(startLine0)
-        val lineEnd = doc.getLineEndOffset(endLine0)
+
+        val (ctxTop0, ctxBottom0) = PythonishContextExpander.expand(doc, startLine0, endLine0)
+        val lineStart = doc.getLineStartOffset(ctxTop0)
+        val lineEnd = doc.getLineEndOffset(ctxBottom0)
 
         var text = doc.getText(TextRange.create(lineStart, lineEnd))
         if (text.isEmpty()) return
@@ -91,8 +94,8 @@ class DocumentListenerService(private val project: Project) : Disposable {
             text = text.take(MAX_SNIPPET_CHARS) + "\n…"
         }
 
-        val startLine1 = startLine0 + 1
-        val endLine1 = endLine0 + 1
+        val startLine1 = ctxTop0 + 1
+        val endLine1 = ctxBottom0 + 1
         val section = CodeSectionEvent(virtualFile.path, startLine1, endLine1, text)
         project.service<CodeSectionTrackerService>().record(section)
     }
