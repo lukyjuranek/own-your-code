@@ -26,6 +26,7 @@ import com.github.lukyjuranek.ownyourcode.code.CodeSectionEvent
 import com.github.lukyjuranek.ownyourcode.code.CodeSectionNotifier
 import com.github.lukyjuranek.ownyourcode.services.CodeSectionTrackerService
 import java.awt.BorderLayout
+import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
 import java.io.File
@@ -107,10 +108,10 @@ class OwnYourCodeFactory : ToolWindowFactory {
             val document = factory.createDocument(text)
             val diskVirtualFile = LocalFileSystem.getInstance().findFileByIoFile(File(section.filePath))
 
-            val maxLinesVisible = 28
-            val lineHeightFallback = JBUI.scale(18)
-            val viewportHeight =
-                lineHeightFallback * lineCount.coerceIn(1, maxLinesVisible) + JBUI.scale(8)
+            val lines = lineCount.coerceAtLeast(1)
+            val padY = JBUI.scale(8)
+
+            fun sizeSnippetHolder(lineHeightPx: Int): Int = lineHeightPx * lines + padY
 
             val editorHolder: JPanel = if (diskVirtualFile != null) {
                 val editor = factory.createEditor(
@@ -128,10 +129,11 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 }
                 editor.component.border = JBUI.Borders.empty(4, 8, 8, 8)
                 val lh = editor.lineHeight.coerceAtLeast(JBUI.scale(16))
-                val vh = lh * lineCount.coerceIn(1, maxLinesVisible) + JBUI.scale(8)
+                val h = sizeSnippetHolder(lh)
                 SnippetEditorPanel(editor).apply {
-                    preferredSize = Dimension(JBUI.scale(80), vh)
-                    minimumSize = Dimension(JBUI.scale(80), JBUI.scale(40))
+                    preferredSize = Dimension(JBUI.scale(80), h)
+                    maximumSize = Dimension(Int.MAX_VALUE, h)
+                    minimumSize = Dimension(JBUI.scale(80), minOf(h, JBUI.scale(40)))
                 }
             } else {
                 val fileType = fileTypeForSection(section)
@@ -145,6 +147,8 @@ class OwnYourCodeFactory : ToolWindowFactory {
                         ed.settings.isFoldingOutlineShown = false
                     }
                 }
+                val lh = JBUI.scale(18)
+                val h = sizeSnippetHolder(lh)
                 val innerScroll = JBScrollPane(
                     etf,
                     ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
@@ -152,32 +156,57 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 ).apply {
                     border = JBUI.Borders.empty()
                     viewport.background = UIUtil.getPanelBackground()
-                    preferredSize = Dimension(JBUI.scale(80), viewportHeight)
-                    minimumSize = Dimension(JBUI.scale(80), JBUI.scale(40))
+                    preferredSize = Dimension(JBUI.scale(80), h)
+                    maximumSize = Dimension(Int.MAX_VALUE, h)
+                    minimumSize = Dimension(JBUI.scale(80), minOf(h, JBUI.scale(40)))
                 }
-                SnippetEditorTextFieldPanel(etf, innerScroll)
+                SnippetEditorTextFieldPanel(etf, innerScroll).apply {
+                    preferredSize = Dimension(JBUI.scale(80), h)
+                    maximumSize = Dimension(Int.MAX_VALUE, h)
+                    minimumSize = Dimension(JBUI.scale(80), minOf(h, JBUI.scale(40)))
+                }
             }
 
-            return JPanel(BorderLayout()).apply {
-                alignmentX = JPanel.LEFT_ALIGNMENT
-                add(wrappingLabel(blockTitle(section)).apply {
-                    border = JBUI.Borders.empty(8, 8, 4, 8)
-                    alignmentX = JPanel.LEFT_ALIGNMENT
-                }, BorderLayout.NORTH)
-                add(editorHolder, BorderLayout.CENTER)
+            val title = wrappingLabel(blockTitle(section)).apply {
+                border = JBUI.Borders.empty(8, 8, 4, 8)
+                alignmentX = Component.LEFT_ALIGNMENT
+            }
+
+            val sidePanel = createSnippetSidePanel()
+            val stackHeight =
+                editorHolder.preferredSize.height + JBUI.scale(12) + sidePanel.preferredSize.height
+            val contentRow = JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                alignmentX = Component.LEFT_ALIGNMENT
+                add(editorHolder.apply { alignmentX = Component.LEFT_ALIGNMENT })
+                add(Box.createVerticalStrut(JBUI.scale(12)))
+                add(sidePanel.apply { alignmentX = Component.LEFT_ALIGNMENT })
+                maximumSize = Dimension(Int.MAX_VALUE, stackHeight)
+            }
+
+            val buttonRow = JPanel(BorderLayout()).apply {
+                border = JBUI.Borders.empty(4, 8, 0, 8)
+                alignmentX = Component.LEFT_ALIGNMENT
                 add(
-                    JPanel(BorderLayout()).apply {
-                        border = JBUI.Borders.empty(4, 8, 0, 8)
-                        add(
-                            JButton(MyBundle.message("hideSnippet")).apply {
-                                addActionListener { tracker.removeAt(blockIndex) }
-                            },
-                            BorderLayout.EAST,
-                        )
+                    JButton(MyBundle.message("hideSnippet")).apply {
+                        addActionListener { tracker.removeAt(blockIndex) }
                     },
-                    BorderLayout.SOUTH,
+                    BorderLayout.EAST,
                 )
+                maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(40))
+            }
+
+            return JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                alignmentX = Component.LEFT_ALIGNMENT
                 border = JBUI.Borders.empty(0, 0, JBUI.scale(4), 0)
+                add(title)
+                add(contentRow)
+                add(buttonRow)
+            }.also { block ->
+                val th = block.getComponent(0).preferredSize.height
+                val bh = block.getComponent(2).preferredSize.height
+                block.maximumSize = Dimension(Int.MAX_VALUE, th + stackHeight + bh)
             }
         }
 
@@ -256,7 +285,8 @@ class OwnYourCodeFactory : ToolWindowFactory {
 /** Read-only [Editor] from [EditorFactory.createEditor] when the snippet file exists on disk. */
 private class SnippetEditorPanel(val snippetEditor: Editor) : JPanel(BorderLayout()) {
     init {
-        add(snippetEditor.component, BorderLayout.CENTER)
+        // NORTH avoids vertical stretch inside the parent; height comes from outer preferred/max size.
+        add(snippetEditor.component, BorderLayout.NORTH)
     }
 }
 
@@ -266,6 +296,6 @@ private class SnippetEditorTextFieldPanel(
     scroll: JBScrollPane,
 ) : JPanel(BorderLayout()) {
     init {
-        add(scroll, BorderLayout.CENTER)
+        add(scroll, BorderLayout.NORTH)
     }
 }
