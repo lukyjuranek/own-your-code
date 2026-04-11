@@ -12,8 +12,6 @@ import java.time.Duration
 
 object OpenAiDescriptionService {
 
-    private const val MAX_SNIPPET_CHARS = 12_000
-
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(30))
         .build()
@@ -31,8 +29,8 @@ object OpenAiDescriptionService {
             return Result.failure(IllegalArgumentException("invalid_base_url", e))
         }
 
-        val snippetForPrompt = if (snippetText.length > MAX_SNIPPET_CHARS) {
-            snippetText.take(MAX_SNIPPET_CHARS) + "\n\n[truncated]"
+        val snippetForPrompt = if (snippetText.length > OpenAiSnippetLimits.MAX_SNIPPET_CHARS) {
+            snippetText.take(OpenAiSnippetLimits.MAX_SNIPPET_CHARS) + "\n\n[truncated]"
         } else {
             snippetText
         }
@@ -41,7 +39,9 @@ object OpenAiDescriptionService {
             put(
                 JSONObject().put("role", "system").put(
                     "content",
-                    "You briefly explain what the given code does for a developer. Be concise and accurate. Do not repeat the code.",
+                    "Audience: experienced developers. Explain what the snippet does in a few short sentences: behavior, side effects, and non-obvious details only. " +
+                        "Be direct and dense—no filler, no setup, no restating the code. " +
+                        "Do not begin with phrases like \"The code\", \"This snippet\", \"Here\", or \"This function\"; start with the substance (e.g. what it computes, enforces, or calls).",
                 ),
             )
             put(

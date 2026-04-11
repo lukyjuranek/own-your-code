@@ -1,7 +1,11 @@
 package com.github.lukyjuranek.ownyourcode.toolWindow
 
 import com.github.lukyjuranek.ownyourcode.MyBundle
+import com.github.lukyjuranek.ownyourcode.services.CodeSectionTrackerService
 import com.github.lukyjuranek.ownyourcode.services.OpenAiDescriptionService
+import com.github.lukyjuranek.ownyourcode.services.OpenAiQuizService
+import com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService
+import com.github.lukyjuranek.ownyourcode.services.SnippetQuiz
 import com.github.lukyjuranek.ownyourcode.settings.OpenAiCredentials
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
@@ -21,12 +25,22 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JPanel
 import javax.swing.JTextArea
+import javax.swing.border.EmptyBorder
 import javax.swing.border.LineBorder
 
 /**
- * Below the snippet: AI explanation, hard-coded quiz, action buttons.
+ * Below the snippet: AI explanation, AI quiz, action buttons.
  */
-fun createSnippetSidePanel(project: Project, snippetText: String, filePath: String): JPanel {
+fun createSnippetSidePanel(
+    project: Project,
+    snippetText: String,
+    filePath: String,
+    blockIndex: Int,
+    tracker: CodeSectionTrackerService,
+    onUnderstandingHeaderRefresh: () -> Unit,
+): JPanel {
+    val understanding = QuizUnderstandingService.getInstance(project)
+
     val sidebar = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = false
@@ -93,10 +107,36 @@ fun createSnippetSidePanel(project: Project, snippetText: String, filePath: Stri
         }
     }
 
-    // Light quiz card (stands out on dark theme)
     val quizSurface = JBColor(Color(0xF2, 0xEF, 0xFA), Color(0x2A, 0x28, 0x33))
     val quizBorder = JBColor(Color(0xD4, 0xCF, 0xE8), Color(0x4A, 0x46, 0x58))
     val quizFg = JBColor(Color(0x2D, 0x26, 0x40), Color(0xE0, 0xDC, 0xF0))
+    val answerSelectBorder = LineBorder(
+        JBColor.namedColor("Link.activeForeground", Color(0x389FD6)),
+        2,
+        true,
+    )
+    val answerClearBorder = EmptyBorder(2, 2, 2, 2)
+
+    fun escapeForHtml(s: String): String =
+        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    val quizQuestionLabel = JBLabel().apply {
+        foreground = quizFg
+        alignmentX = Component.LEFT_ALIGNMENT
+        border = JBUI.Borders.empty(0, 0, JBUI.scale(10), 0)
+    }
+
+    val quizAnswersPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = false
+        alignmentX = Component.LEFT_ALIGNMENT
+    }
+
+    val quizFeedbackLabel = JBLabel(" ").apply {
+        alignmentX = Component.LEFT_ALIGNMENT
+        border = JBUI.Borders.empty(JBUI.scale(8), 0, 0, 0)
+        isVisible = false
+    }
 
     val quizCard = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -109,29 +149,87 @@ fun createSnippetSidePanel(project: Project, snippetText: String, filePath: Stri
         alignmentX = Component.LEFT_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
 
-        add(
-            JBLabel("<html><b>What happens if the user isn't found?</b></html>").apply {
-                foreground = quizFg
-                alignmentX = Component.LEFT_ALIGNMENT
-                border = JBUI.Borders.empty(0, 0, JBUI.scale(10), 0)
-            },
-        )
+        add(quizQuestionLabel)
+        add(quizAnswersPanel)
+        add(quizFeedbackLabel)
+    }
 
-        val answers = listOf(
-            "Returns null",
-            "Throws NotFoundException",
-            "Returns an empty Optional",
-        )
-        for (label in answers) {
-            add(
-                JButton(label).apply {
-                    alignmentX = Component.LEFT_ALIGNMENT
-                    maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
-                    margin = JBUI.insets(8, 12, 8, 12)
-                    addActionListener { /* fake for now */ }
-                },
-            )
-            add(Box.createVerticalStrut(JBUI.scale(6)))
+    var loadedQuiz: SnippetQuiz? = null
+    var selectedAnswerIndex: Int? = null
+    val answerButtons = mutableListOf<JButton>()
+
+    fun clearQuizFeedback() {
+        quizFeedbackLabel.text = " "
+        quizFeedbackLabel.isVisible = false
+    }
+
+    fun showQuizError(message: String) {
+        quizFeedbackLabel.foreground = UIUtil.getErrorForeground()
+        quizFeedbackLabel.text = "<html>${escapeForHtml(message)}</html>"
+        quizFeedbackLabel.isVisible = true
+    }
+
+    fun refreshAnswerSelection() {
+        for ((i, btn) in answerButtons.withIndex()) {
+            btn.border = if (i == selectedAnswerIndex) answerSelectBorder else answerClearBorder
+        }
+    }
+
+    fun setQuizButtons(quiz: SnippetQuiz) {
+        loadedQuiz = quiz
+        selectedAnswerIndex = null
+        clearQuizFeedback()
+        quizAnswersPanel.removeAll()
+        answerButtons.clear()
+        for ((index, label) in quiz.answers.withIndex()) {
+            val btn = JButton(label).apply {
+                alignmentX = Component.LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
+                margin = JBUI.insets(8, 12, 8, 12)
+                border = answerClearBorder
+                addActionListener {
+                    if (project.isDisposed) return@addActionListener
+                    selectedAnswerIndex = index
+                    clearQuizFeedback()
+                    refreshAnswerSelection()
+                    revalidateUpwards(quizCard)
+                }
+            }
+            answerButtons.add(btn)
+            quizAnswersPanel.add(btn)
+            quizAnswersPanel.add(Box.createVerticalStrut(JBUI.scale(6)))
+        }
+    }
+
+    if (OpenAiCredentials.getApiKey().isNullOrBlank()) {
+        quizQuestionLabel.text = MyBundle.message("snippetQuizNoKey")
+    } else {
+        quizQuestionLabel.text = "<html><b>${escapeForHtml(MyBundle.message("snippetQuizGenerating"))}</b></html>"
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = OpenAiQuizService.generate(filePath, snippetText)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                val quiz = result.getOrNull()
+                if (quiz != null) {
+                    quizQuestionLabel.text =
+                        "<html><b>${escapeForHtml(quiz.question)}</b></html>"
+                    setQuizButtons(quiz)
+                } else {
+                    loadedQuiz = null
+                    val e = result.exceptionOrNull()
+                    quizQuestionLabel.text = "<html><b>${escapeForHtml(
+                        when (e?.message) {
+                            "missing_api_key" -> MyBundle.message("snippetQuizNoKey")
+                            else ->
+                                e?.message?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: MyBundle.message("snippetQuizError")
+                        },
+                    )}</b></html>"
+                    quizAnswersPanel.removeAll()
+                    answerButtons.clear()
+                }
+                revalidateUpwards(quizCard)
+            }
         }
     }
 
@@ -139,10 +237,39 @@ fun createSnippetSidePanel(project: Project, snippetText: String, filePath: Stri
         isOpaque = false
         maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(40))
         alignmentX = Component.LEFT_ALIGNMENT
-        val skipQuiz = JButton("Skip quiz").apply { addActionListener { /* fake */ } }
-        val accept = JButton("Accept + lock in").apply {
+        val skipQuiz = JButton(MyBundle.message("quizSkip")).apply {
+            addActionListener {
+                if (project.isDisposed) return@addActionListener
+                tracker.removeAt(blockIndex)
+            }
+        }
+        val accept = JButton(MyBundle.message("quizAccept")).apply {
             putClientProperty("JButton.buttonType", "default")
-            addActionListener { /* fake */ }
+            addActionListener {
+                if (project.isDisposed) return@addActionListener
+                val q = loadedQuiz
+                if (q == null) {
+                    showQuizError(MyBundle.message("quizNoQuizLoaded"))
+                    revalidateUpwards(quizCard)
+                    return@addActionListener
+                }
+                val sel = selectedAnswerIndex
+                if (sel == null) {
+                    showQuizError(MyBundle.message("quizPickAnswer"))
+                    revalidateUpwards(quizCard)
+                    return@addActionListener
+                }
+                if (sel == q.correctIndex) {
+                    understanding.recordCorrect()
+                    onUnderstandingHeaderRefresh()
+                    tracker.removeAt(blockIndex)
+                } else {
+                    understanding.recordWrong()
+                    onUnderstandingHeaderRefresh()
+                    showQuizError(MyBundle.message("quizWrongTryAgain"))
+                    revalidateUpwards(quizCard)
+                }
+            }
         }
         add(skipQuiz)
         add(accept)

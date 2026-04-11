@@ -9,6 +9,7 @@
     <resource-bundle>messages.MyBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService" />
         <applicationService serviceImplementation="com.github.lukyjuranek.ownyourcode.settings.OpenAiSettings" />
         <applicationConfigurable
             parentId="tools"

@@ -8,6 +8,7 @@ import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -25,6 +26,7 @@ import com.github.lukyjuranek.ownyourcode.MyBundle
 import com.github.lukyjuranek.ownyourcode.code.CodeSectionEvent
 import com.github.lukyjuranek.ownyourcode.code.CodeSectionNotifier
 import com.github.lukyjuranek.ownyourcode.services.CodeSectionTrackerService
+import com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -45,10 +47,23 @@ class OwnYourCodeFactory : ToolWindowFactory {
 
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val tracker = project.service<CodeSectionTrackerService>()
+        val understandingStats = project.service<QuizUnderstandingService>()
         val listPanel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             border = JBUI.Borders.empty(0, 8, 8, 8)
             alignmentX = JPanel.LEFT_ALIGNMENT
+        }
+
+        val understandingLabel = JBLabel().apply {
+            setAllowAutoWrapping(true)
+            border = JBUI.Borders.empty(8, 8, 4, 8)
+            foreground = UIUtil.getLabelDisabledForeground()
+            alignmentX = Component.LEFT_ALIGNMENT
+        }
+
+        fun refreshUnderstandingHeader() {
+            if (project.isDisposed) return
+            understandingLabel.text = understandingStats.formatHeaderLine(tracker.blocks().size)
         }
 
         fun wrappingLabel(text: String) = JBLabel(text).apply {
@@ -80,6 +95,16 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 ?: FileTypeManager.getInstance().getFileTypeByFileName(
                     Paths.get(section.filePath).fileName?.toString() ?: "txt",
                 )
+
+        fun openSectionInEditor(section: CodeSectionEvent) {
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                val vf = LocalFileSystem.getInstance().findFileByIoFile(File(section.filePath))
+                    ?: return@invokeLater
+                val line0 = (section.startLine - 1).coerceAtLeast(0)
+                OpenFileDescriptor(project, vf, line0, 0).navigate(true)
+            }
+        }
 
         fun disposeEditorsIn(container: Container) {
             for (i in container.componentCount - 1 downTo 0) {
@@ -167,21 +192,54 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 }
             }
 
-            val title = wrappingLabel(blockTitle(section)).apply {
+            val titleRow = JPanel(BorderLayout()).apply {
                 border = JBUI.Borders.empty(8, 8, 4, 8)
                 alignmentX = Component.LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+                add(
+                    wrappingLabel(blockTitle(section)).apply {
+                        alignmentX = Component.LEFT_ALIGNMENT
+                    },
+                    BorderLayout.CENTER,
+                )
+                // EAST in BorderLayout stretches children vertically; wrap so the button keeps preferred height.
+                add(
+                    JPanel(BorderLayout()).apply {
+                        isOpaque = false
+                        add(
+                            JButton(MyBundle.message("goToSection")).apply {
+                                isEnabled = diskVirtualFile != null
+                                toolTipText = if (diskVirtualFile != null) {
+                                    MyBundle.message("goToSection.tooltip")
+                                } else {
+                                    MyBundle.message("goToSection.unavailable")
+                                }
+                                margin = JBUI.insets(2, 8, 2, 8)
+                                addActionListener { openSectionInEditor(section) }
+                            },
+                            BorderLayout.NORTH,
+                        )
+                    },
+                    BorderLayout.EAST,
+                )
             }
 
-            val sidePanel = createSnippetSidePanel(project, text, section.filePath)
-            val stackHeight =
-                editorHolder.preferredSize.height + JBUI.scale(12) + sidePanel.preferredSize.height
+            val sidePanel = createSnippetSidePanel(
+                project,
+                text,
+                section.filePath,
+                blockIndex,
+                tracker,
+                ::refreshUnderstandingHeader,
+            )
             val contentRow = JPanel().apply {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
                 alignmentX = Component.LEFT_ALIGNMENT
                 add(editorHolder.apply { alignmentX = Component.LEFT_ALIGNMENT })
                 add(Box.createVerticalStrut(JBUI.scale(12)))
                 add(sidePanel.apply { alignmentX = Component.LEFT_ALIGNMENT })
-                maximumSize = Dimension(Int.MAX_VALUE, stackHeight)
+                // Do not cap height: side panel grows when AI description/quiz load; fixed max used to clip content.
+                maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             }
 
             val buttonRow = JPanel(BorderLayout()).apply {
@@ -200,13 +258,10 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
                 alignmentX = Component.LEFT_ALIGNMENT
                 border = JBUI.Borders.empty(0, 0, JBUI.scale(4), 0)
-                add(title)
+                add(titleRow)
                 add(contentRow)
                 add(buttonRow)
-            }.also { block ->
-                val th = block.getComponent(0).preferredSize.height
-                val bh = block.getComponent(2).preferredSize.height
-                block.maximumSize = Dimension(Int.MAX_VALUE, th + stackHeight + bh)
+                maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             }
         }
 
@@ -228,6 +283,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
             }
             listPanel.revalidate()
             listPanel.repaint()
+            refreshUnderstandingHeader()
         }
 
         rebuild(tracker.blocks())
@@ -251,12 +307,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
         }
 
         val panel = JPanel(BorderLayout()).apply {
-            add(
-                wrappingLabel(MyBundle.message("newCodeSectionsTitle")).apply {
-                    border = JBUI.Borders.empty(8, 8, 4, 8)
-                },
-                BorderLayout.NORTH,
-            )
+            add(understandingLabel, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
             add(
                 JButton(MyBundle.message("hideSections")).apply {
