@@ -16,7 +16,7 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val changeListManager = ChangeListManager.getInstance(project)
-        val changes = changeListManager.defaultChangeList.changes
+        val changes = changeListManager.allChanges
 
         if (changes.isEmpty()) {
             // Show a notification or just return
@@ -41,13 +41,15 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
     }
 
     private fun applySuggestions(project: Project, suggestions: List<SuggestedCommit>, changeListManager: ChangeListManager) {
-        val allChanges = changeListManager.defaultChangeList.changes
+        val allChanges = changeListManager.allChanges
         var readyCount = 0
         var wipCount = 0
 
         // Ensure a single WIP changelist exists for all incomplete changes
+        val wipListName = "Work In Progress (AI Identified)"
         val wipList = if (suggestions.any { !it.isReady }) {
-            changeListManager.addChangeList("Work In Progress (AI Identified)", "Changes identified by AI as incomplete or unfinished.")
+            changeListManager.changeLists.find { it.name == wipListName }
+                ?: changeListManager.addChangeList(wipListName, "Changes identified by AI as incomplete or unfinished.")
         } else null
 
         for (suggestion in suggestions) {
