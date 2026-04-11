@@ -3,9 +3,7 @@ package com.github.lukyjuranek.ownyourcode.toolWindow
 import com.github.lukyjuranek.ownyourcode.MyBundle
 import com.github.lukyjuranek.ownyourcode.services.OpenAiService
 import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.diagnostic.logger
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.JBColor
@@ -22,11 +20,10 @@ import javax.swing.*
 import javax.swing.border.AbstractBorder
 
 /**
- * The main "Build with AI" wizard panel.
+ * The main "Build with AI" wizard panel — prompt generator only.
  *
  * State machine:
- *   IDLE -> GENERATING_QUESTIONS -> ANSWERING -> GENERATING_CODE -> DONE
- *                                            \-> PROMPT_SENT
+ *   IDLE -> GENERATING_QUESTIONS -> ANSWERING -> GENERATING_PROMPT -> PROMPT_SENT
  *         \-> ERROR (from any generating state)
  */
 class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
@@ -47,23 +44,21 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private val openAi = OpenAiService()
 
     // ---- State ----
-    private enum class State { IDLE, GENERATING_QUESTIONS, ANSWERING, GENERATING_CODE, DONE, PROMPT_SENT, ERROR }
+    private enum class State { IDLE, GENERATING_QUESTIONS, ANSWERING, GENERATING_PROMPT, PROMPT_SENT, ERROR }
 
     private var state = State.IDLE
     private var userIntent = ""
     private var questions: List<QuestionDef> = emptyList()
     private val answers = mutableMapOf<String, String>()
-    private var generatedCode = ""
     private var generatedPrompt = ""
     private var errorMessage = ""
 
     data class QuestionDef(val id: String, val question: String, val options: List<String>)
 
     // =====================================================================
-    //  STYLING HELPERS  (must be initialized before init{} calls buildCards)
+    //  STYLING HELPERS
     // =====================================================================
 
-    /** Rounded border that respects dark/light themes. */
     private class RoundedBorder(
         private val color: Color,
         private val radius: Int,
@@ -85,25 +80,75 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
         override fun getBorderInsets(c: Component) = JBUI.insets(thickness + 1)
         override fun getBorderInsets(c: Component, insets: Insets): Insets {
-            val v = thickness + 1
-            insets.set(v, v, v, v)
-            return insets
+            val v = thickness + 1; insets.set(v, v, v, v); return insets
         }
     }
 
-    // Claude orange palette
+    // Claude orange
     private val claudeOrange = JBColor(Color(0xDA, 0x7B, 0x56), Color(0xE0, 0x7A, 0x3A))
     private val claudeOrangeHover = JBColor(Color(0xC8, 0x6E, 0x4A), Color(0xCC, 0x6E, 0x34))
     private val claudeOrangePressed = JBColor(Color(0xB5, 0x62, 0x3F), Color(0xB8, 0x62, 0x2E))
 
+    // Dark side-panel palette (Cursor-style)
+    private val sidePanelBg   = JBColor(Color(0xF2, 0xF2, 0xF2), Color(0x18, 0x18, 0x18))
+    private val cardBg        = JBColor(Color(0xE8, 0xE8, 0xE8), Color(0x22, 0x22, 0x22))
+    private val inputBg       = JBColor(Color(0xFF, 0xFF, 0xFF), Color(0x2A, 0x2A, 0x2A))
+    private val borderColor   = JBColor(Color(0xC0, 0xC0, 0xC0), Color(0x3C, 0x3C, 0x3C))
+    private val textColor     = JBColor(Color(0x1A, 0x1A, 0x1A), Color(0xD4, 0xD4, 0xD4))
+    private val subtleText    = JBColor(Color(0x80, 0x80, 0x80), Color(0x70, 0x70, 0x70))
+
     // ---- UI refs ----
-    private val cardPanel = JPanel(CardLayout())
-    private val intentField = JBTextField().apply {
-        emptyText.text = MyBundle.message("aiBuilder.intentHint")
+    private val cardPanel = JPanel(CardLayout()).apply {
+        isOpaque = true
+    }
+
+    // VS Code / Cursor-style multi-line composer at the bottom
+    private val intentField = JBTextArea().apply {
+        rows = 4
+        lineWrap = true
+        wrapStyleWord = true
+        font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
+        isOpaque = true
+        try { emptyText.text = MyBundle.message("aiBuilder.intentHint") } catch (_: Exception) { }
+
+        addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusGained(e: java.awt.event.FocusEvent?) {
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(claudeOrange, JBUI.scale(10), 2),
+                    JBUI.Borders.empty(8, 12, 8, 12),
+                )
+                repaint()
+            }
+            override fun focusLost(e: java.awt.event.FocusEvent?) {
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(borderColor, JBUI.scale(10)),
+                    JBUI.Borders.empty(8, 12, 8, 12),
+                )
+                repaint()
+            }
+        })
+
+        inputMap.put(KeyStroke.getKeyStroke("control ENTER"), "sendPrompt")
+        actionMap.put("sendPrompt", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent?) { onBuildClicked() }
+        })
     }
 
     init {
-        border = JBUI.Borders.empty(14)
+        isOpaque = true
+        background = sidePanelBg
+        border = JBUI.Borders.empty(12)
+
+        cardPanel.background = sidePanelBg
+
+        intentField.background = inputBg
+        intentField.foreground = textColor
+        intentField.caretColor = textColor
+        intentField.border = BorderFactory.createCompoundBorder(
+            RoundedBorder(borderColor, JBUI.scale(10)),
+            JBUI.Borders.empty(8, 12, 8, 12),
+        )
+
         buildCards()
         add(cardPanel, BorderLayout.CENTER)
         showCard("IDLE")
@@ -123,18 +168,12 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         unregister(project)
     }
 
-    /** A pill-shaped button with rounded corners, proper padding, and a clean look. */
-    private fun styledButton(
-        text: String,
-        primary: Boolean = false,
-        action: () -> Unit,
-    ): JButton {
+    private fun styledButton(text: String, primary: Boolean = false, action: () -> Unit): JButton {
         val radius = JBUI.scale(18)
-        val btnBg = if (primary) claudeOrange else UIUtil.getPanelBackground()
-        val btnFg = if (primary) Color.WHITE else UIUtil.getLabelForeground()
-        val borderColor = if (primary) claudeOrange else {
-            JBColor(Color(0xC0, 0xC0, 0xC0), Color(0x55, 0x55, 0x55))
-        }
+        val btnBg = if (primary) claudeOrange
+                    else JBColor(Color(0xDE, 0xDE, 0xDE), Color(0x2E, 0x2E, 0x2E))
+        val btnFg = if (primary) Color.WHITE else textColor
+        val btnBorderColor = if (primary) claudeOrange else borderColor
 
         return object : JButton(text) {
             init {
@@ -145,7 +184,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(borderColor, radius),
+                    RoundedBorder(btnBorderColor, radius),
                     JBUI.Borders.empty(6, 16, 6, 16),
                 )
                 addActionListener { action() }
@@ -160,44 +199,47 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     when { model.isPressed -> btnBg.darker(); model.isRollover -> btnBg.brighter(); else -> btnBg }
                 }
                 g2.color = bg
-                g2.fill(RoundRectangle2D.Double(
-                    1.0, 1.0,
-                    (width - 2).toDouble(), (height - 2).toDouble(),
-                    radius.toDouble(), radius.toDouble(),
-                ))
+                g2.fill(RoundRectangle2D.Double(1.0, 1.0, (width - 2).toDouble(), (height - 2).toDouble(), radius.toDouble(), radius.toDouble()))
                 g2.dispose()
                 super.paintComponent(g)
             }
         }
     }
 
-    /** Smaller option chip for question answers. */
     private fun optionChip(text: String, action: (JButton) -> Unit): JButton {
         val radius = JBUI.scale(14)
-        val chipBg = JBColor(Color(0xF0, 0xF0, 0xF5), Color(0x3C, 0x3F, 0x41))
-        val chipBorder = JBColor(Color(0xD0, 0xD0, 0xD8), Color(0x55, 0x57, 0x59))
+        val chipBg = JBColor(Color(0xE4, 0xE4, 0xE8), Color(0x2E, 0x2E, 0x2E))
+        val chipBorderColor = JBColor(Color(0xC4, 0xC4, 0xCC), Color(0x48, 0x48, 0x48))
         val selectedBg = claudeOrange
 
         return object : JButton(text) {
             private var selected = false
+            private var locked = false
 
             init {
                 isOpaque = false
                 isFocusPainted = false
                 isContentAreaFilled = false
-                foreground = UIUtil.getLabelForeground()
+                foreground = textColor
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 1f)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(chipBorder, radius),
+                    RoundedBorder(chipBorderColor, radius),
                     JBUI.Borders.empty(4, 12, 4, 12),
                 )
-                addActionListener { action(this) }
+                addActionListener { if (!locked) action(this) }
             }
 
             fun markSelected() {
                 selected = true
+                locked = true
                 foreground = Color.WHITE
+                repaint()
+            }
+
+            fun markDimmed() {
+                locked = true
+                foreground = subtleText
                 repaint()
             }
 
@@ -206,16 +248,12 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                 val bg = when {
                     selected -> selectedBg
-                    model.isPressed -> chipBg.darker()
-                    model.isRollover -> chipBg.brighter()
+                    !locked && model.isPressed -> chipBg.darker()
+                    !locked && model.isRollover -> chipBg.brighter()
                     else -> chipBg
                 }
                 g2.color = bg
-                g2.fill(RoundRectangle2D.Double(
-                    1.0, 1.0,
-                    (width - 2).toDouble(), (height - 2).toDouble(),
-                    radius.toDouble(), radius.toDouble(),
-                ))
+                g2.fill(RoundRectangle2D.Double(1.0, 1.0, (width - 2).toDouble(), (height - 2).toDouble(), radius.toDouble(), radius.toDouble()))
                 g2.dispose()
                 super.paintComponent(g)
             }
@@ -224,13 +262,14 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     private fun sectionLabel(text: String) = JBLabel(text).apply {
         font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D + 1f)
+        foreground = textColor
         alignmentX = LEFT_ALIGNMENT
         border = JBUI.Borders.empty(0, 0, 6, 0)
     }
 
     private fun subtitleLabel(text: String) = JBLabel(text).apply {
         setAllowAutoWrapping(true)
-        foreground = UIUtil.getLabelDisabledForeground()
+        foreground = subtleText
         alignmentX = LEFT_ALIGNMENT
         border = JBUI.Borders.empty(0, 0, 10, 0)
     }
@@ -248,40 +287,55 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private fun buildCards() {
         cardPanel.add(buildIdleCard(), "IDLE")
         cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.generatingQuestions")), "GENERATING_QUESTIONS")
-        cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.generatingCode")), "GENERATING_CODE")
+        cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.generatingPrompt")), "GENERATING_PROMPT")
     }
 
-    private fun buildIdleCard(): JPanel = JPanel().apply {
-        layout = BoxLayout(this, BoxLayout.Y_AXIS)
-        border = JBUI.Borders.empty(4)
+    private fun buildIdleCard(): JPanel = JPanel(BorderLayout()).apply {
+        isOpaque = false
 
-        add(sectionLabel(MyBundle.message("aiBuilder.title")))
-        add(subtitleLabel(MyBundle.message("aiBuilder.description")))
-        add(Box.createVerticalStrut(JBUI.scale(4)))
-
-        intentField.apply {
-            alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(34))
-            border = BorderFactory.createCompoundBorder(
-                RoundedBorder(JBColor(Color(0xC0, 0xC0, 0xC0), Color(0x55, 0x55, 0x55)), JBUI.scale(10)),
-                JBUI.Borders.empty(4, 10, 4, 10),
-            )
+        // Centered hint when empty
+        val centerArea = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            add(Box.createVerticalGlue())
+            add(JBLabel("<html><center>Describe what you want to build<br>and we'll ask a few questions<br>to generate a prompt for you.</center></html>").apply {
+                foreground = subtleText
+                font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
+                horizontalAlignment = SwingConstants.CENTER
+                alignmentX = CENTER_ALIGNMENT
+            })
+            add(Box.createVerticalGlue())
         }
-        add(intentField)
-        add(Box.createVerticalStrut(JBUI.scale(14)))
+        add(centerArea, BorderLayout.CENTER)
 
-        val buildBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onBuildClicked() }
-        buildBtn.alignmentX = LEFT_ALIGNMENT
-        add(buildBtn)
+        // Composer anchored to the bottom — VS Code / Cursor style
+        val composer = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
+            isOpaque = false
+            border = JBUI.Borders.emptyTop(8)
+        }
 
-        intentField.addActionListener { onBuildClicked() }
-        add(Box.createVerticalGlue())
+        val textScroll = JBScrollPane(intentField).apply {
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+            isOpaque = false
+            viewport.isOpaque = false
+            border = null
+        }
+        composer.add(textScroll, BorderLayout.CENTER)
+
+        val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onBuildClicked() }
+        val btnRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, JBUI.scale(4))).apply { isOpaque = false }
+        btnRow.add(sendBtn)
+        composer.add(btnRow, BorderLayout.SOUTH)
+
+        add(composer, BorderLayout.SOUTH)
     }
 
     private fun buildSpinnerCard(message: String): JPanel = JPanel(BorderLayout()).apply {
+        isOpaque = false
         add(JBLabel(message).apply {
             horizontalAlignment = SwingConstants.CENTER
-            foreground = UIUtil.getLabelDisabledForeground()
+            foreground = subtleText
             font = UIUtil.getLabelFont().deriveFont(Font.ITALIC)
         }, BorderLayout.CENTER)
     }
@@ -289,14 +343,12 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private fun buildAnsweringCard(): JComponent {
         val outer = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
             border = JBUI.Borders.empty(4)
         }
 
         outer.add(sectionLabel(htmlEscape(userIntent)))
         outer.add(Box.createVerticalStrut(JBUI.scale(6)))
-
-        val cardBg = UIUtil.getTextFieldBackground()
-        val cardBorderColor = JBColor(Color(0xD8, 0xD8, 0xDE), Color(0x44, 0x46, 0x48))
 
         for (q in questions) {
             val card = JPanel().apply {
@@ -304,7 +356,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 isOpaque = true
                 background = cardBg
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(cardBorderColor, JBUI.scale(12)),
+                    RoundedBorder(borderColor, JBUI.scale(12)),
                     JBUI.Borders.empty(JBUI.scale(12)),
                 )
                 alignmentX = LEFT_ALIGNMENT
@@ -312,6 +364,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             }
 
             card.add(JBLabel("<html><b>${htmlEscape(q.question)}</b></html>").apply {
+                foreground = textColor
                 alignmentX = LEFT_ALIGNMENT
                 border = JBUI.Borders.empty(0, 0, 8, 0)
             })
@@ -330,32 +383,31 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
             val customField = JBTextField().apply {
                 emptyText.text = MyBundle.message("aiBuilder.customHint")
+                background = inputBg
+                foreground = textColor
+                caretColor = textColor
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(cardBorderColor, JBUI.scale(10)),
+                    RoundedBorder(borderColor, JBUI.scale(10)),
                     JBUI.Borders.empty(4, 10, 4, 10),
                 )
             }
             val confirmBtn = styledButton(MyBundle.message("aiBuilder.confirmCustom"), primary = true) {
                 val typed = customField.text.trim()
-                if (typed.isNotEmpty()) {
-                    selectAnswer(q.id, typed, chipRow, customFieldHolder)
-                }
+                if (typed.isNotEmpty()) selectAnswer(q.id, typed, chipRow, customFieldHolder)
             }
             val cfInner = JPanel(BorderLayout(JBUI.scale(6), 0)).apply { isOpaque = false }
             cfInner.add(customField, BorderLayout.CENTER)
             cfInner.add(confirmBtn, BorderLayout.EAST)
             customFieldHolder.add(cfInner, BorderLayout.CENTER)
-
             customField.addActionListener { confirmBtn.doClick() }
 
             for (option in q.options) {
                 val isCustomTrigger = option.endsWith("...")
-                val chip = optionChip(option) { btn ->
+                val chip = optionChip(option) { _ ->
                     if (isCustomTrigger) {
                         customFieldHolder.isVisible = true
                         customField.requestFocusInWindow()
-                        card.revalidate()
-                        card.repaint()
+                        card.revalidate(); card.repaint()
                     } else {
                         selectAnswer(q.id, option, chipRow, customFieldHolder)
                     }
@@ -369,20 +421,21 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             outer.add(Box.createVerticalStrut(JBUI.scale(10)))
         }
 
-        // "Anything else?" — free-form area to add notes or ask for more questions
+        // "Anything else?" — centered
         val extraCard = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = true
             background = cardBg
             border = BorderFactory.createCompoundBorder(
-                RoundedBorder(cardBorderColor, JBUI.scale(12)),
+                RoundedBorder(borderColor, JBUI.scale(12)),
                 JBUI.Borders.empty(JBUI.scale(12)),
             )
             alignmentX = LEFT_ALIGNMENT
             maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
         }
         extraCard.add(JBLabel("<html><b>${MyBundle.message("aiBuilder.anythingElse")}</b></html>").apply {
-            alignmentX = LEFT_ALIGNMENT
+            foreground = textColor
+            alignmentX = CENTER_ALIGNMENT
             border = JBUI.Borders.empty(0, 0, 8, 0)
         })
         val extraField = JBTextArea().apply {
@@ -390,13 +443,16 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             lineWrap = true
             wrapStyleWord = true
             font = UIUtil.getLabelFont()
+            isOpaque = true
+            background = inputBg
+            foreground = textColor
+            caretColor = textColor
             border = BorderFactory.createCompoundBorder(
-                RoundedBorder(cardBorderColor, JBUI.scale(8)),
+                RoundedBorder(borderColor, JBUI.scale(8)),
                 JBUI.Borders.empty(6, 8, 6, 8),
             )
         }
-        try { extraField.emptyText.text = MyBundle.message("aiBuilder.anythingElseHint") }
-        catch (_: Exception) { /* JBTextArea may not support emptyText in all versions */ }
+        try { extraField.emptyText.text = MyBundle.message("aiBuilder.anythingElseHint") } catch (_: Exception) { }
         extraCard.add(extraField)
         extraCard.add(Box.createVerticalStrut(JBUI.scale(8)))
         val addNoteBtn = styledButton(MyBundle.message("aiBuilder.addNote")) {
@@ -404,76 +460,24 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             if (note.isNotEmpty()) {
                 answers["additional_notes"] = note
                 extraField.isEditable = false
-                extraField.background = UIUtil.getPanelBackground()
+                extraField.background = cardBg
             }
         }
-        addNoteBtn.alignmentX = LEFT_ALIGNMENT
+        addNoteBtn.alignmentX = CENTER_ALIGNMENT
         extraCard.add(addNoteBtn)
 
         outer.add(extraCard)
         outer.add(Box.createVerticalStrut(JBUI.scale(12)))
 
-        // Action buttons
-        val generateBtn = styledButton(MyBundle.message("aiBuilder.generateCodeButton"), primary = true) { onGenerateCode() }
-        val promptBtn = styledButton(MyBundle.message("aiBuilder.sendToAiAssistant")) { onGeneratePrompt() }
+        val generatePromptBtn = styledButton(MyBundle.message("aiBuilder.sendToAiAssistant"), primary = true) { onGeneratePrompt() }
         val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
 
-        generateBtn.alignmentX = LEFT_ALIGNMENT
-        promptBtn.alignmentX = LEFT_ALIGNMENT
-        startOverBtn.alignmentX = LEFT_ALIGNMENT
-
-        outer.add(buttonRow(generateBtn, promptBtn, startOverBtn))
+        outer.add(buttonRow(generatePromptBtn, startOverBtn))
         outer.add(Box.createVerticalGlue())
 
         return JBScrollPane(outer).apply {
-            border = JBUI.Borders.empty()
-            verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-        }
-    }
-
-    private fun buildDoneCard(): JComponent {
-        val outer = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            border = JBUI.Borders.empty(4)
-        }
-
-        outer.add(sectionLabel(MyBundle.message("aiBuilder.codeReady")))
-        outer.add(subtitleLabel(MyBundle.message("aiBuilder.codeInserted")))
-
-        val codeArea = JBTextArea(generatedCode).apply {
-            isEditable = true
-            font = Font(Font.MONOSPACED, Font.PLAIN, UIUtil.getLabelFont().size)
-            lineWrap = false
-            border = BorderFactory.createCompoundBorder(
-                RoundedBorder(
-                    JBColor(Color(0xD0, 0xD0, 0xD8), Color(0x44, 0x46, 0x48)),
-                    JBUI.scale(10),
-                ),
-                JBUI.Borders.empty(10),
-            )
-        }
-        val scrollCode = JBScrollPane(codeArea).apply {
-            alignmentX = LEFT_ALIGNMENT
-            preferredSize = Dimension(Int.MAX_VALUE, JBUI.scale(250))
-            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(400))
-            border = JBUI.Borders.empty()
-        }
-        outer.add(scrollCode)
-        outer.add(Box.createVerticalStrut(JBUI.scale(12)))
-
-        val insertBtn = styledButton(MyBundle.message("aiBuilder.reInsertAtCursor")) { insertCodeAtCursor(codeArea.text) }
-        val copyBtn = styledButton(MyBundle.message("aiBuilder.copyToClipboard")) { copyToClipboard(codeArea.text) }
-        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
-
-        insertBtn.alignmentX = LEFT_ALIGNMENT
-        copyBtn.alignmentX = LEFT_ALIGNMENT
-        startOverBtn.alignmentX = LEFT_ALIGNMENT
-
-        outer.add(buttonRow(insertBtn, copyBtn, startOverBtn))
-        outer.add(Box.createVerticalGlue())
-
-        return JBScrollPane(outer).apply {
+            isOpaque = false
+            viewport.isOpaque = false
             border = JBUI.Borders.empty()
             verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
@@ -483,46 +487,40 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private fun buildPromptSentCard(): JComponent {
         val outer = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
             border = JBUI.Borders.empty(4)
         }
 
         outer.add(sectionLabel(MyBundle.message("aiBuilder.promptSentTitle")))
         outer.add(subtitleLabel(MyBundle.message("aiBuilder.promptSentHint")))
 
-        // Prompt display — readable body font, not monospace
-        val promptArea = JBTextArea(generatedPrompt).apply {
+        // Render prompt as HTML for better readability (markdown → HTML)
+        val promptPane = JEditorPane("text/html", markdownToHtml(generatedPrompt)).apply {
             isEditable = false
-            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
-            lineWrap = true
-            wrapStyleWord = true
-            foreground = UIUtil.getLabelForeground()
             isOpaque = true
-            background = UIUtil.getTextFieldBackground()
+            background = cardBg
+            foreground = textColor
             border = BorderFactory.createCompoundBorder(
-                RoundedBorder(
-                    JBColor(Color(0xD8, 0xD8, 0xDE), Color(0x44, 0x46, 0x48)),
-                    JBUI.scale(12),
-                ),
+                RoundedBorder(borderColor, JBUI.scale(12)),
                 JBUI.Borders.empty(14, 14, 14, 14),
             )
+            putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
         }
-        val scrollPrompt = JBScrollPane(promptArea).apply {
+        val scrollPrompt = JBScrollPane(promptPane).apply {
             alignmentX = LEFT_ALIGNMENT
-            preferredSize = Dimension(Int.MAX_VALUE, JBUI.scale(220))
-            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(400))
+            preferredSize = Dimension(0, JBUI.scale(300))
+            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(500))
+            isOpaque = false
+            viewport.isOpaque = false
             border = JBUI.Borders.empty()
         }
         outer.add(scrollPrompt)
         outer.add(Box.createVerticalStrut(JBUI.scale(14)))
 
-        // Copy button with visual feedback
+        // Copy + feedback label
         val copyBtn = styledButton(MyBundle.message("aiBuilder.copyToClipboard"), primary = true) {
             copyToClipboard(generatedPrompt)
-        }
-        // Wrap copy button to add feedback label
-        val copyRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
-            isOpaque = false
-            alignmentX = LEFT_ALIGNMENT
         }
         val copiedLabel = JBLabel("").apply {
             foreground = claudeOrange
@@ -532,21 +530,22 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             copiedLabel.text = MyBundle.message("aiBuilder.copiedFeedback")
             Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
         }
-        copyRow.add(copyBtn)
-        copyRow.add(copiedLabel)
-        outer.add(copyRow)
-        outer.add(Box.createVerticalStrut(JBUI.scale(10)))
 
-        // Secondary actions
-        val regenerateBtn = styledButton(MyBundle.message("aiBuilder.regeneratePrompt")) { onGeneratePrompt() }
         val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
-        regenerateBtn.alignmentX = LEFT_ALIGNMENT
-        startOverBtn.alignmentX = LEFT_ALIGNMENT
 
-        outer.add(buttonRow(regenerateBtn, startOverBtn))
+        val actionRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+        }
+        actionRow.add(copyBtn)
+        actionRow.add(startOverBtn)
+        actionRow.add(copiedLabel)
+        outer.add(actionRow)
         outer.add(Box.createVerticalGlue())
 
         return JBScrollPane(outer).apply {
+            isOpaque = false
+            viewport.isOpaque = false
             border = JBUI.Borders.empty()
             verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
@@ -555,6 +554,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     private fun buildErrorCard(): JPanel = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = false
         border = JBUI.Borders.empty(4)
 
         add(JBLabel(MyBundle.message("aiBuilder.errorTitle")).apply {
@@ -563,118 +563,17 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             alignmentX = LEFT_ALIGNMENT
             border = JBUI.Borders.empty(0, 0, 8, 0)
         })
-
         add(JBLabel("<html>${htmlEscape(errorMessage)}</html>").apply {
             setAllowAutoWrapping(true)
+            foreground = textColor
             alignmentX = LEFT_ALIGNMENT
             border = JBUI.Borders.empty(0, 0, 12, 0)
         })
 
         val retryBtn = styledButton(MyBundle.message("aiBuilder.retry"), primary = true) { onBuildClicked() }
         val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
-        retryBtn.alignmentX = LEFT_ALIGNMENT
-        startOverBtn.alignmentX = LEFT_ALIGNMENT
         add(buttonRow(retryBtn, startOverBtn))
         add(Box.createVerticalGlue())
-    }
-
-    // =====================================================================
-    //  EDITOR CONTEXT
-    // =====================================================================
-
-    data class EditorContext(
-        val fileName: String,
-        val filePath: String,
-        val fullText: String,
-        val cursorLine: Int,
-        val cursorOffset: Int,
-        val beforeCursor: String,
-        val afterCursor: String,
-        val selectedText: String?,
-    )
-
-    private fun gatherEditorContext(): EditorContext? {
-        val editor = FileEditorManager.getInstance(project).selectedTextEditor ?: return null
-        val document = editor.document
-        val offset = editor.caretModel.offset
-        val caretLine = document.getLineNumber(offset)
-        val totalLines = document.lineCount
-        val fullText = document.text
-
-        val contextBefore = run {
-            val startLine = (caretLine - 40).coerceAtLeast(0)
-            val startOff = document.getLineStartOffset(startLine)
-            val endOff = if (caretLine < totalLines) document.getLineStartOffset(caretLine) else fullText.length
-            fullText.substring(startOff, endOff)
-        }
-        val contextAfter = run {
-            val endLine = (caretLine + 20).coerceAtMost(totalLines - 1)
-            val startOff = document.getLineEndOffset(caretLine).coerceAtMost(fullText.length)
-            val endOff = document.getLineEndOffset(endLine).coerceAtMost(fullText.length)
-            fullText.substring(startOff, endOff)
-        }
-
-        val vf = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().getFile(document)
-
-        return EditorContext(
-            fileName = vf?.name ?: "untitled.py",
-            filePath = vf?.path ?: "",
-            fullText = fullText,
-            cursorLine = caretLine,
-            cursorOffset = offset,
-            beforeCursor = contextBefore,
-            afterCursor = contextAfter,
-            selectedText = editor.selectionModel.selectedText,
-        )
-    }
-
-    // =====================================================================
-    //  PROMPT CRAFTING
-    // =====================================================================
-
-    private fun craftPrompt(): String {
-        val sb = StringBuilder()
-        sb.appendLine("I need help writing Python code.")
-        sb.appendLine()
-        sb.appendLine("## Goal")
-        sb.appendLine(userIntent)
-        sb.appendLine()
-
-        if (answers.isNotEmpty()) {
-            sb.appendLine("## Requirements")
-            for ((key, value) in answers) sb.appendLine("- $key: $value")
-            sb.appendLine()
-        }
-
-        val ctx = gatherEditorContext()
-        if (ctx != null) {
-            sb.appendLine("## Current file: ${ctx.fileName}")
-            sb.appendLine("Cursor is at line ${ctx.cursorLine + 1}.")
-            sb.appendLine()
-
-            if (ctx.selectedText != null) {
-                sb.appendLine("### Selected code")
-                sb.appendLine("```python")
-                sb.appendLine(ctx.selectedText)
-                sb.appendLine("```")
-                sb.appendLine()
-            }
-            sb.appendLine("### Code before cursor (context)")
-            sb.appendLine("```python")
-            sb.appendLine(ctx.beforeCursor.trimEnd())
-            sb.appendLine("```")
-            sb.appendLine()
-            if (ctx.afterCursor.isNotBlank()) {
-                sb.appendLine("### Code after cursor (context)")
-                sb.appendLine("```python")
-                sb.appendLine(ctx.afterCursor.trimStart())
-                sb.appendLine("```")
-                sb.appendLine()
-            }
-        }
-
-        sb.appendLine("Please generate clean, ready-to-use Python code that fits at the cursor position in this file.")
-        return sb.toString()
     }
 
     // =====================================================================
@@ -690,8 +589,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
         ApplicationManager.getApplication().executeOnPooledThread {
             val systemPrompt = """
-                You are a code-generation assistant. The user wants: "$userIntent".
-                Generate 3-5 clarifying questions to gather specifics before writing Python code.
+                You are a prompt-generation assistant for pycharm assistant AI. The user wants: "$userIntent".
+                Generate 3-5 clarifying questions to gather specifics before writing the detailed prompt.
                 Respond ONLY as a JSON array (no markdown fences, no explanation):
                 [
                   { "id": "short_id", "question": "Your question?", "type": "buttons", "options": ["Opt1", "Opt2", "Custom..."] }
@@ -721,47 +620,50 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         }
     }
 
-    private fun onGenerateCode() {
-        transitionTo(State.GENERATING_CODE)
+    private fun onGeneratePrompt() {
+        transitionTo(State.GENERATING_PROMPT)
+
         val answersBlock = answers.entries.joinToString("\n") { "- ${it.key}: ${it.value}" }
-        val ctx = gatherEditorContext()
 
         ApplicationManager.getApplication().executeOnPooledThread {
-            val contextBlock = if (ctx != null) """
-
-                The code will be inserted at line ${ctx.cursorLine + 1} in file "${ctx.fileName}".
-                Code BEFORE the cursor (for context):
-                ```python
-                ${ctx.beforeCursor.trimEnd()}
-                ```
-                Code AFTER the cursor (for context):
-                ```python
-                ${ctx.afterCursor.trimStart()}
-                ```
-                Generate code that fits naturally at the cursor position.
-                Match the existing indentation, style, and variable names.
-                Do NOT repeat code that already exists before or after the cursor.
-            """.trimIndent() else ""
-
             val systemPrompt = """
-                Generate Python code for: "$userIntent"
-                Answers to clarifying questions:
-                $answersBlock
-                $contextBlock
-                Write clean, minimal, ready-to-run Python code. No explanation, just code.
-                Do not wrap in markdown code fences.
+                You are an expert prompt engineer. Your job is to take a user's goal and their
+                answers to clarifying questions, and produce a single, highly detailed prompt
+                that they can paste into an AI coding assistant (like PyCharm AI Assistant,
+                ChatGPT, or Claude).
+
+                The output prompt should:
+                - Be written in natural language, as if the user is explaining exactly what they
+                  need to a senior developer
+                - Include all the specifics from the answers so nothing is lost
+                - Be detailed enough that the AI receiving it can produce a complete solution
+                  without asking follow-up questions
+                - NOT contain any code — only a thorough description of what to build
+                - Be well-structured with clear sections
+
+                Respond with ONLY the final prompt text. No preamble, no explanation, no markdown
+                fences wrapping the whole thing.
             """.trimIndent()
 
-            val result = openAi.complete(systemPrompt, "Generate the code now.")
+            val userMessage = """
+                The user's goal: "$userIntent"
+
+                Their answers to clarifying questions:
+                $answersBlock
+
+                Now generate the detailed prompt.
+            """.trimIndent()
+
+            val result = openAi.complete(systemPrompt, userMessage)
             ApplicationManager.getApplication().invokeLater {
                 result.fold(
-                    onSuccess = { code ->
-                        generatedCode = stripCodeFences(code)
-                        insertCodeAtCursor(generatedCode)
-                        transitionTo(State.DONE)
+                    onSuccess = { prompt ->
+                        generatedPrompt = prompt.trim()
+                        copyToClipboard(generatedPrompt)
+                        transitionTo(State.PROMPT_SENT)
                     },
                     onFailure = { ex ->
-                        log.warn("Code generation failed", ex)
+                        log.warn("Prompt generation failed", ex)
                         errorMessage = ex.message ?: "Unknown error"
                         transitionTo(State.ERROR)
                     },
@@ -770,48 +672,19 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         }
     }
 
-    private fun onGeneratePrompt() {
-        generatedPrompt = craftPrompt()
-        copyToClipboard(generatedPrompt)
-        transitionTo(State.PROMPT_SENT)
-    }
-
-    private fun insertCodeAtCursor(code: String) {
-        val editor = FileEditorManager.getInstance(project).selectedTextEditor
-        if (editor == null) {
-            copyToClipboard(code)
-            return
-        }
-        val offset = editor.caretModel.offset
-        WriteCommandAction.runWriteCommandAction(project, MyBundle.message("aiBuilder.insertCommandName"), null, {
-            editor.document.insertString(offset, code)
-        })
-    }
-
     private fun copyToClipboard(text: String) {
         Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
     }
 
-    private fun selectAnswer(
-        questionId: String,
-        value: String,
-        chipRow: JPanel,
-        customFieldHolder: JPanel,
-    ) {
+    private fun selectAnswer(questionId: String, value: String, chipRow: JPanel, customFieldHolder: JPanel) {
         answers[questionId] = value
         customFieldHolder.isVisible = false
-        // Disable all chips, visually mark the selected one
         for (comp in chipRow.components) {
             if (comp is JButton) {
-                if (comp.text == value || comp.text.endsWith("...")) {
-                    comp.isEnabled = false
-                    // If the chip has our markSelected method, call it
-                    try {
-                        val m = comp.javaClass.getMethod("markSelected")
-                        if (comp.text == value) m.invoke(comp)
-                    } catch (_: Exception) { /* not our chip type */ }
-                }
-                if (comp.text != value) comp.isEnabled = false
+                try {
+                    if (comp.text == value) comp.javaClass.getMethod("markSelected").invoke(comp)
+                    else comp.javaClass.getMethod("markDimmed").invoke(comp)
+                } catch (_: Exception) { comp.isEnabled = false }
             }
         }
     }
@@ -821,7 +694,6 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         intentField.text = ""
         questions = emptyList()
         answers.clear()
-        generatedCode = ""
         generatedPrompt = ""
         errorMessage = ""
         transitionTo(State.IDLE)
@@ -836,9 +708,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         when (newState) {
             State.IDLE -> showCard("IDLE")
             State.GENERATING_QUESTIONS -> showCard("GENERATING_QUESTIONS")
+            State.GENERATING_PROMPT -> showCard("GENERATING_PROMPT")
             State.ANSWERING -> { replaceCard("ANSWERING", buildAnsweringCard()); showCard("ANSWERING") }
-            State.GENERATING_CODE -> showCard("GENERATING_CODE")
-            State.DONE -> { replaceCard("DONE", buildDoneCard()); showCard("DONE") }
             State.PROMPT_SENT -> { replaceCard("PROMPT_SENT", buildPromptSentCard()); showCard("PROMPT_SENT") }
             State.ERROR -> { replaceCard("ERROR", buildErrorCard()); showCard("ERROR") }
         }
@@ -850,13 +721,38 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     private fun replaceCard(name: String, panel: JComponent) {
         for (i in cardPanel.componentCount - 1 downTo 0) {
-            if (cardPanel.getComponent(i).name == name) {
-                cardPanel.remove(i)
-                break
-            }
+            if (cardPanel.getComponent(i).name == name) { cardPanel.remove(i); break }
         }
         panel.name = name
         cardPanel.add(panel, name)
+    }
+
+    // =====================================================================
+    //  MARKDOWN → HTML  (simple converter for display)
+    // =====================================================================
+
+    private fun markdownToHtml(md: String): String {
+        val sb = StringBuilder("<html><body style='font-family:sans-serif;margin:0;padding:0;'>")
+        val lines = md.lines()
+        var inCodeBlock = false
+        for (line in lines) {
+            when {
+                line.startsWith("```") -> {
+                    if (inCodeBlock) { sb.append("</pre>"); inCodeBlock = false }
+                    else { sb.append("<pre style='background:#2a2a2a;color:#d4d4d4;padding:8px;border-radius:4px;white-space:pre-wrap;word-wrap:break-word;'>"); inCodeBlock = true }
+                }
+                inCodeBlock -> sb.append(htmlEscape(line)).append("\n")
+                line.startsWith("### ") -> sb.append("<h4 style='margin:6px 0 2px'>${htmlEscape(line.drop(4))}</h4>")
+                line.startsWith("## ")  -> sb.append("<h3 style='margin:8px 0 2px'>${htmlEscape(line.drop(3))}</h3>")
+                line.startsWith("# ")   -> sb.append("<h2 style='margin:8px 0 2px'>${htmlEscape(line.drop(2))}</h2>")
+                line.startsWith("- ")   -> sb.append("<li style='margin:1px 0'>${htmlEscape(line.drop(2))}</li>")
+                line.isBlank() -> sb.append("<br>")
+                else -> sb.append("<p style='margin:2px 0'>").append(htmlEscape(line)).append("</p>")
+            }
+        }
+        if (inCodeBlock) sb.append("</pre>")
+        sb.append("</body></html>")
+        return sb.toString()
     }
 
     // =====================================================================
