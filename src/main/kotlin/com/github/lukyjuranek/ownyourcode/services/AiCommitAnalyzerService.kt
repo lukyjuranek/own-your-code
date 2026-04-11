@@ -11,6 +11,7 @@ import java.net.http.HttpResponse
 @Serializable
 data class SuggestedCommit(
     val message: String,
+    val isReady: Boolean = true,
     val files: List<String>
 )
 
@@ -23,29 +24,32 @@ class AiCommitAnalyzerService {
     fun analyzeChanges(diffs: String): List<SuggestedCommit> {
         val apiKey = System.getenv("OPENAI_API_KEY")
         if (apiKey.isNullOrEmpty()) {
-            return listOf(SuggestedCommit("Error: OPENAI_API_KEY not found", emptyList()))
+            return listOf(SuggestedCommit("Error: OPENAI_API_KEY not found", false, emptyList()))
         }
 
         return try {
             callOpenAiApi(diffs, apiKey)
         } catch (e: Exception) {
-            listOf(SuggestedCommit("Error: ${e.message}", emptyList()))
+            listOf(SuggestedCommit("Error: ${e.message}", false, emptyList()))
         }
     }
 
     private fun callOpenAiApi(diffs: String, apiKey: String): List<SuggestedCommit> {
         val prompt = """
-            Analyze these code diffs and suggest logical atomic commits. 
+            Analyze these code diffs and suggest logical atomic commits.
             Group the files into cohesive units and provide a short, descriptive commit message for each group.
 
+            CRITICAL: Identify incomplete changes.
+            If a change looks like a partial refactor, a debug print, or unfinished logic, set "isReady" to false.
+
             You MUST return a JSON object with a "suggestions" key containing an array of objects.
-            Each object in the array MUST have exactly two keys: "message" (string) and "files" (array of strings).
+            Each object in the array MUST have: "message" (string), "isReady" (boolean), and "files" (array of strings).
 
             Example Format:
             {
               "suggestions": [
-                { "message": "Refactor auth logic", "files": ["auth.py", "utils.py"] },
-                { "message": "Update README", "files": ["README.md"] }
+                { "message": "Refactor auth logic", "isReady": true, "files": ["auth.py"] },
+                { "message": "Work in progress: incomplete API", "isReady": false, "files": ["api.py"] }
               ]
             }
 

@@ -42,23 +42,42 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
 
     private fun applySuggestions(project: Project, suggestions: List<SuggestedCommit>, changeListManager: ChangeListManager) {
         val allChanges = changeListManager.defaultChangeList.changes
-        var movedCount = 0
+        var readyCount = 0
+        var wipCount = 0
+
+        // Ensure a single WIP changelist exists for all incomplete changes
+        val wipList = if (suggestions.any { !it.isReady }) {
+            changeListManager.addChangeList("Work In Progress (AI Identified)", "Changes identified by AI as incomplete or unfinished.")
+        } else null
 
         for (suggestion in suggestions) {
-            val newList = changeListManager.addChangeList(suggestion.message, "AI Suggested atomic commit")
             val changesToMove = allChanges.filter { change -> 
                 val filePath = change.virtualFile?.path ?: ""
                 suggestion.files.any { suggestedFile -> filePath.endsWith(suggestedFile) }
             }
+
             if (changesToMove.isNotEmpty()) {
-                changeListManager.moveChangesTo(newList, *changesToMove.toTypedArray())
-                movedCount += changesToMove.size
+                if (suggestion.isReady) {
+                    val newList = changeListManager.addChangeList(suggestion.message, "AI Suggested atomic commit")
+                    changeListManager.moveChangesTo(newList, *changesToMove.toTypedArray())
+                    readyCount += changesToMove.size
+                } else {
+                    changeListManager.moveChangesTo(wipList!!, *changesToMove.toTypedArray())
+                    wipCount += changesToMove.size
+                }
             }
         }
 
-        com.intellij.notification.NotificationGroupManager.getInstance()
-            .getNotificationGroup("own-your-code")
-            .createNotification("AI organized $movedCount changes into ${suggestions.size} atomic commits.", com.intellij.notification.NotificationType.INFORMATION)
-            .notify(project)
+        val message = buildString {
+            if (readyCount > 0) append("$readyCount changes organized into atomic commits. ")
+            if (wipCount > 0) append("$wipCount changes moved to WIP (incomplete).")
+        }.trim()
+
+        if (message.isNotEmpty()) {
+            com.intellij.notification.NotificationGroupManager.getInstance()
+                .getNotificationGroup("own-your-code")
+                .createNotification(message, com.intellij.notification.NotificationType.INFORMATION)
+                .notify(project)
+        }
     }
 }
