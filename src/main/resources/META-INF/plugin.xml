@@ -9,7 +9,7 @@
     <resource-bundle>messages.MyBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">
-        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.MyToolWindowFactory" id="MyToolWindow"/>
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" />
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.MyProjectActivity" />
     </extensions>
 </idea-plugin>
