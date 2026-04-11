@@ -4,7 +4,9 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
+import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
+import com.intellij.openapi.editor.EditorKind
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
@@ -81,10 +83,16 @@ class OwnYourCodeFactory : ToolWindowFactory {
         fun disposeEditorsIn(container: Container) {
             for (i in container.componentCount - 1 downTo 0) {
                 when (val c = container.getComponent(i)) {
-                    is EditorTextField -> {
-                        val editor = c.editor
-                        if (editor != null && !editor.isDisposed) {
-                            EditorFactory.getInstance().releaseEditor(editor)
+                    is SnippetEditorPanel -> {
+                        val ed = c.snippetEditor
+                        if (!ed.isDisposed) {
+                            EditorFactory.getInstance().releaseEditor(ed)
+                        }
+                    }
+                    is SnippetEditorTextFieldPanel -> {
+                        val ed = c.editorTextField.editor
+                        if (ed != null && !ed.isDisposed) {
+                            EditorFactory.getInstance().releaseEditor(ed)
                         }
                     }
                     is Container -> disposeEditorsIn(c)
@@ -95,34 +103,59 @@ class OwnYourCodeFactory : ToolWindowFactory {
         fun createBlockPanel(section: CodeSectionEvent, blockIndex: Int): JPanel {
             val text = textForSection(section)
             val lineCount = text.count { it == '\n' } + 1
-            val document = EditorFactory.getInstance().createDocument(text)
-            val fileType = fileTypeForSection(section)
+            val factory = EditorFactory.getInstance()
+            val document = factory.createDocument(text)
+            val diskVirtualFile = LocalFileSystem.getInstance().findFileByIoFile(File(section.filePath))
 
-            val editorField = EditorTextField(document, project, fileType, true, false).apply {
-                border = JBUI.Borders.empty(4, 8, 8, 8)
-                alignmentX = JPanel.LEFT_ALIGNMENT
-                addSettingsProvider { editor ->
-                    editor.settings.isUseSoftWraps = false
-                    editor.settings.isCaretRowShown = false
-                    editor.settings.isLineNumbersShown = false
-                    editor.settings.isFoldingOutlineShown = false
-                }
-            }
-
-            val lineHeight = JBUI.scale(18)
             val maxLinesVisible = 28
-            val viewportHeight = lineHeight * lineCount.coerceIn(1, maxLinesVisible) + JBUI.scale(8)
+            val lineHeightFallback = JBUI.scale(18)
+            val viewportHeight =
+                lineHeightFallback * lineCount.coerceIn(1, maxLinesVisible) + JBUI.scale(8)
 
-            val innerScroll = JBScrollPane(
-                editorField,
-                ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
-                ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED,
-            ).apply {
-                border = JBUI.Borders.empty()
-                viewport.background = UIUtil.getPanelBackground()
-                // Height only; width grows with the tool window; long lines scroll inside this pane.
-                preferredSize = Dimension(JBUI.scale(80), viewportHeight)
-                minimumSize = Dimension(JBUI.scale(80), JBUI.scale(40))
+            val editorHolder: JPanel = if (diskVirtualFile != null) {
+                val editor = factory.createEditor(
+                    document,
+                    project,
+                    diskVirtualFile,
+                    true,
+                    EditorKind.MAIN_EDITOR,
+                )
+                editor.settings.apply {
+                    isUseSoftWraps = false
+                    isCaretRowShown = false
+                    isLineNumbersShown = false
+                    isFoldingOutlineShown = false
+                }
+                editor.component.border = JBUI.Borders.empty(4, 8, 8, 8)
+                val lh = editor.lineHeight.coerceAtLeast(JBUI.scale(16))
+                val vh = lh * lineCount.coerceIn(1, maxLinesVisible) + JBUI.scale(8)
+                SnippetEditorPanel(editor).apply {
+                    preferredSize = Dimension(JBUI.scale(80), vh)
+                    minimumSize = Dimension(JBUI.scale(80), JBUI.scale(40))
+                }
+            } else {
+                val fileType = fileTypeForSection(section)
+                val etf = EditorTextField(document, project, fileType, true, false).apply {
+                    border = JBUI.Borders.empty(4, 8, 8, 8)
+                    alignmentX = JPanel.LEFT_ALIGNMENT
+                    addSettingsProvider { ed ->
+                        ed.settings.isUseSoftWraps = false
+                        ed.settings.isCaretRowShown = false
+                        ed.settings.isLineNumbersShown = false
+                        ed.settings.isFoldingOutlineShown = false
+                    }
+                }
+                val innerScroll = JBScrollPane(
+                    etf,
+                    ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+                    ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED,
+                ).apply {
+                    border = JBUI.Borders.empty()
+                    viewport.background = UIUtil.getPanelBackground()
+                    preferredSize = Dimension(JBUI.scale(80), viewportHeight)
+                    minimumSize = Dimension(JBUI.scale(80), JBUI.scale(40))
+                }
+                SnippetEditorTextFieldPanel(etf, innerScroll)
             }
 
             return JPanel(BorderLayout()).apply {
@@ -131,7 +164,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
                     border = JBUI.Borders.empty(8, 8, 4, 8)
                     alignmentX = JPanel.LEFT_ALIGNMENT
                 }, BorderLayout.NORTH)
-                add(innerScroll, BorderLayout.CENTER)
+                add(editorHolder, BorderLayout.CENTER)
                 add(
                     JPanel(BorderLayout()).apply {
                         border = JBUI.Borders.empty(4, 8, 0, 8)
@@ -218,4 +251,21 @@ class OwnYourCodeFactory : ToolWindowFactory {
     }
 
     override fun shouldBeAvailable(project: Project) = true
+}
+
+/** Read-only [Editor] from [EditorFactory.createEditor] when the snippet file exists on disk. */
+private class SnippetEditorPanel(val snippetEditor: Editor) : JPanel(BorderLayout()) {
+    init {
+        add(snippetEditor.component, BorderLayout.CENTER)
+    }
+}
+
+/** [EditorTextField] fallback when there is no on-disk [VirtualFile] (no [LightVirtualFile] on compile classpath). */
+private class SnippetEditorTextFieldPanel(
+    val editorTextField: EditorTextField,
+    scroll: JBScrollPane,
+) : JPanel(BorderLayout()) {
+    init {
+        add(scroll, BorderLayout.CENTER)
+    }
 }
