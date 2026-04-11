@@ -172,7 +172,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 alignmentX = Component.LEFT_ALIGNMENT
             }
 
-            val sidePanel = createSnippetSidePanel()
+            val sidePanel = createSnippetSidePanel(project, text, section.filePath)
             val stackHeight =
                 editorHolder.preferredSize.height + JBUI.scale(12) + sidePanel.preferredSize.height
             val contentRow = JPanel().apply {

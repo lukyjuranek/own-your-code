@@ -9,6 +9,13 @@
     <resource-bundle>messages.MyBundle</resource-bundle>
 
     <extensions defaultExtensionNs="com.intellij">
+        <applicationService serviceImplementation="com.github.lukyjuranek.ownyourcode.settings.OpenAiSettings" />
+        <applicationConfigurable
+            parentId="tools"
+            instance="com.github.lukyjuranek.ownyourcode.settings.OpenAiConfigurable"
+            id="ownyourcode.openai"
+            key="settings.openai.displayName"
+            bundle="messages.MyBundle" />
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" />
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.MyProjectActivity" />
     </extensions>

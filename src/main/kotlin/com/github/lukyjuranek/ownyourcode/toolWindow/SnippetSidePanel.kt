@@ -1,5 +1,10 @@
 package com.github.lukyjuranek.ownyourcode.toolWindow
 
+import com.github.lukyjuranek.ownyourcode.MyBundle
+import com.github.lukyjuranek.ownyourcode.services.OpenAiDescriptionService
+import com.github.lukyjuranek.ownyourcode.settings.OpenAiCredentials
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
@@ -19,9 +24,9 @@ import javax.swing.JTextArea
 import javax.swing.border.LineBorder
 
 /**
- * Below the snippet: explanation card (placeholder), hard-coded quiz, action buttons.
+ * Below the snippet: AI explanation, hard-coded quiz, action buttons.
  */
-fun createSnippetSidePanel(): JPanel {
+fun createSnippetSidePanel(project: Project, snippetText: String, filePath: String): JPanel {
     val sidebar = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = false
@@ -45,21 +50,47 @@ fun createSnippetSidePanel(): JPanel {
         )
         alignmentX = Component.LEFT_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+    }
 
-        val lorem =
-            """
-            Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.
-            """.trimIndent()
-        val body = JTextArea(lorem).apply {
-            lineWrap = true
-            wrapStyleWord = true
-            isEditable = false
-            isOpaque = false
-            foreground = UIUtil.getLabelForeground()
-            font = UIUtil.getLabelFont()
-            border = JBUI.Borders.empty(0, 0, 0, 0)
+    val explanationBody = JTextArea().apply {
+        lineWrap = true
+        wrapStyleWord = true
+        isEditable = false
+        isOpaque = false
+        foreground = UIUtil.getLabelForeground()
+        font = UIUtil.getLabelFont()
+        border = JBUI.Borders.empty(0, 0, 0, 0)
+    }
+    explanationCard.add(explanationBody, BorderLayout.CENTER)
+
+    fun revalidateUpwards(from: Component) {
+        var c: Component? = from
+        while (c != null) {
+            c.revalidate()
+            c.repaint()
+            c = c.parent
         }
-        add(body, BorderLayout.CENTER)
+    }
+
+    if (OpenAiCredentials.getApiKey().isNullOrBlank()) {
+        explanationBody.text = MyBundle.message("snippetDescriptionNoKey")
+    } else {
+        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = OpenAiDescriptionService.describe(filePath, snippetText)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                explanationBody.text = result.getOrElse { e ->
+                    when (e.message) {
+                        "missing_api_key" -> MyBundle.message("snippetDescriptionNoKey")
+                        else ->
+                            e.message?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: MyBundle.message("snippetDescriptionError")
+                    }
+                }
+                revalidateUpwards(explanationCard)
+            }
+        }
     }
 
     // Light quiz card (stands out on dark theme)
