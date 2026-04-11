@@ -59,35 +59,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     data class QuestionDef(val id: String, val question: String, val options: List<String>)
 
-    // ---- UI refs ----
-    private val cardPanel = JPanel(CardLayout())
-    private val intentField = JBTextField().apply {
-        emptyText.text = MyBundle.message("aiBuilder.intentHint")
-    }
-
-    init {
-        border = JBUI.Borders.empty(14)
-        buildCards()
-        add(cardPanel, BorderLayout.CENTER)
-        showCard("IDLE")
-        register(project, this)
-    }
-
-    fun receiveCode(selectedCode: String) {
-        resetToIdle()
-        val prompt = MyBundle.message("aiBuilder.selectionPromptPrefix") + "\n\n```python\n$selectedCode\n```"
-        intentField.text = prompt
-        intentField.requestFocusInWindow()
-        ToolWindowManager.getInstance(project).getToolWindow("Build with AI")?.activate(null)
-    }
-
-    override fun removeNotify() {
-        super.removeNotify()
-        unregister(project)
-    }
-
     // =====================================================================
-    //  STYLING HELPERS
+    //  STYLING HELPERS  (must be initialized before init{} calls buildCards)
     // =====================================================================
 
     /** Rounded border that respects dark/light themes. */
@@ -122,6 +95,33 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private val claudeOrange = JBColor(Color(0xDA, 0x7B, 0x56), Color(0xE0, 0x7A, 0x3A))
     private val claudeOrangeHover = JBColor(Color(0xC8, 0x6E, 0x4A), Color(0xCC, 0x6E, 0x34))
     private val claudeOrangePressed = JBColor(Color(0xB5, 0x62, 0x3F), Color(0xB8, 0x62, 0x2E))
+
+    // ---- UI refs ----
+    private val cardPanel = JPanel(CardLayout())
+    private val intentField = JBTextField().apply {
+        emptyText.text = MyBundle.message("aiBuilder.intentHint")
+    }
+
+    init {
+        border = JBUI.Borders.empty(14)
+        buildCards()
+        add(cardPanel, BorderLayout.CENTER)
+        showCard("IDLE")
+        register(project, this)
+    }
+
+    fun receiveCode(selectedCode: String) {
+        resetToIdle()
+        val prompt = MyBundle.message("aiBuilder.selectionPromptPrefix") + "\n\n```python\n$selectedCode\n```"
+        intentField.text = prompt
+        intentField.requestFocusInWindow()
+        ToolWindowManager.getInstance(project).getToolWindow("Build with AI")?.activate(null)
+    }
+
+    override fun removeNotify() {
+        super.removeNotify()
+        unregister(project)
+    }
 
     /** A pill-shaped button with rounded corners, proper padding, and a clean look. */
     private fun styledButton(
