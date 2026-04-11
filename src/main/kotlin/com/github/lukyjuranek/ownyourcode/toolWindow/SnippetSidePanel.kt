@@ -25,6 +25,7 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JPanel
 import javax.swing.JTextArea
+import javax.swing.SwingConstants
 import javax.swing.border.EmptyBorder
 import javax.swing.border.LineBorder
 
@@ -46,12 +47,15 @@ fun createSnippetSidePanel(
         isOpaque = false
         border = JBUI.Borders.empty(0, 0, 0, 0)
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
     }
 
     fun sectionHeader(text: String) = JBLabel(text).apply {
         font = font.deriveFont(Font.BOLD, (font.size2D - 1f).coerceAtLeast(10f))
         foreground = UIUtil.getLabelDisabledForeground()
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
+        verticalAlignment = SwingConstants.TOP
         border = JBUI.Borders.empty(0, 0, JBUI.scale(6), 0)
     }
 
@@ -63,6 +67,7 @@ fun createSnippetSidePanel(
             JBUI.Borders.empty(JBUI.scale(10)),
         )
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
     }
 
@@ -123,6 +128,8 @@ fun createSnippetSidePanel(
     val quizQuestionLabel = JBLabel().apply {
         foreground = quizFg
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
+        verticalAlignment = SwingConstants.TOP
         border = JBUI.Borders.empty(0, 0, JBUI.scale(10), 0)
     }
 
@@ -130,10 +137,13 @@ fun createSnippetSidePanel(
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = false
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
     }
 
     val quizFeedbackLabel = JBLabel(" ").apply {
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
+        verticalAlignment = SwingConstants.TOP
         border = JBUI.Borders.empty(JBUI.scale(8), 0, 0, 0)
         isVisible = false
     }
@@ -147,6 +157,7 @@ fun createSnippetSidePanel(
             JBUI.Borders.empty(JBUI.scale(12)),
         )
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
 
         add(quizQuestionLabel)
@@ -184,6 +195,7 @@ fun createSnippetSidePanel(
         for ((index, label) in quiz.answers.withIndex()) {
             val btn = JButton(label).apply {
                 alignmentX = Component.LEFT_ALIGNMENT
+                alignmentY = Component.TOP_ALIGNMENT
                 maximumSize = Dimension(Int.MAX_VALUE, preferredSize.height)
                 margin = JBUI.insets(8, 12, 8, 12)
                 border = answerClearBorder
@@ -237,6 +249,7 @@ fun createSnippetSidePanel(
         isOpaque = false
         maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(40))
         alignmentX = Component.LEFT_ALIGNMENT
+        alignmentY = Component.TOP_ALIGNMENT
         val skipQuiz = JButton(MyBundle.message("quizSkip")).apply {
             addActionListener {
                 if (project.isDisposed) return@addActionListener
@@ -281,7 +294,14 @@ fun createSnippetSidePanel(
     sidebar.add(sectionHeader("BEFORE YOU ACCEPT — QUICK CHECK"))
     sidebar.add(quizCard)
     sidebar.add(Box.createVerticalStrut(JBUI.scale(12)))
-    sidebar.add(actions)
+    sidebar.add(
+        JPanel(BorderLayout()).apply {
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+            alignmentY = Component.TOP_ALIGNMENT
+            add(actions, BorderLayout.NORTH)
+        },
+    )
 
     return JPanel(BorderLayout()).apply {
         isOpaque = false
