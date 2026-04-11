@@ -20,18 +20,20 @@ import javax.swing.*
 import javax.swing.border.AbstractBorder
 
 /**
- * "Build with AI" — chat-style prompt generator.
+ * The main "Build with AI" wizard panel — prompt generator only.
  *
- * Conversation flow rendered as message bubbles:
- *   User types intent -> AI asks clarifying questions (chips) -> User answers ->
- *   AI generates detailed prompt with typing animation -> Copy to clipboard
+ * State machine:
+ *   IDLE -> GENERATING_QUESTIONS -> ANSWERING -> CHECKING_FOLLOWUP -> (ANSWERING or GENERATING_PROMPT) -> PROMPT_SENT
+ *         \-> ERROR (from any generating state)
  */
 class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     companion object {
         private val registry = mutableMapOf<Project, AiBuilderPanel>()
+
         fun register(project: Project, panel: AiBuilderPanel) { registry[project] = panel }
         fun unregister(project: Project) { registry.remove(project) }
+
         fun sendToBuilder(project: Project, selectedCode: String) {
             val panel = registry[project] ?: return
             ApplicationManager.getApplication().invokeLater { panel.receiveCode(selectedCode) }
@@ -41,497 +43,154 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     private val log = logger<AiBuilderPanel>()
     private val openAi = OpenAiService()
 
-    data class QuestionDef(val id: String, val question: String, val options: List<String>)
+    // ---- State ----
+    private enum class State { IDLE, GENERATING_QUESTIONS, ANSWERING, CHECKING_FOLLOWUP, GENERATING_PROMPT, PROMPT_SENT, ERROR }
 
+    private var state = State.IDLE
     private var userIntent = ""
     private var questions: List<QuestionDef> = emptyList()
     private val answers = mutableMapOf<String, String>()
     private var generatedPrompt = ""
+    private var errorMessage = ""
+
+    data class QuestionDef(val id: String, val question: String, val options: List<String>, val multiSelect: Boolean = false)
+    private var followUpRound = 0
 
     // =====================================================================
-    //  PALETTE
+    //  STYLING HELPERS
     // =====================================================================
 
     private class RoundedBorder(
-        private val color: Color, private val radius: Int, private val thickness: Int = 1,
+        private val color: Color,
+        private val radius: Int,
+        private val thickness: Int = 1,
     ) : AbstractBorder() {
         override fun paintBorder(c: Component, g: Graphics, x: Int, y: Int, w: Int, h: Int) {
             val g2 = g.create() as Graphics2D
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            g2.color = color; g2.stroke = BasicStroke(thickness.toFloat())
-            val i = thickness / 2.0
-            g2.draw(RoundRectangle2D.Double(x + i, y + i, w - thickness.toDouble(), h - thickness.toDouble(), radius.toDouble(), radius.toDouble()))
+            g2.color = color
+            g2.stroke = BasicStroke(thickness.toFloat())
+            val inset = thickness / 2.0
+            g2.draw(RoundRectangle2D.Double(
+                x + inset, y + inset,
+                w - thickness.toDouble(), h - thickness.toDouble(),
+                radius.toDouble(), radius.toDouble(),
+            ))
             g2.dispose()
         }
+
         override fun getBorderInsets(c: Component) = JBUI.insets(thickness + 1)
-        override fun getBorderInsets(c: Component, insets: Insets): Insets { val v = thickness + 1; insets.set(v, v, v, v); return insets }
+        override fun getBorderInsets(c: Component, insets: Insets): Insets {
+            val v = thickness + 1; insets.set(v, v, v, v); return insets
+        }
     }
 
-    private val claudeOrange       = JBColor(Color(0xDA, 0x7B, 0x56), Color(0xE0, 0x7A, 0x3A))
-    private val claudeOrangeHover  = JBColor(Color(0xC8, 0x6E, 0x4A), Color(0xCC, 0x6E, 0x34))
+    // Claude orange
+    private val claudeOrange = JBColor(Color(0xDA, 0x7B, 0x56), Color(0xE0, 0x7A, 0x3A))
+    private val claudeOrangeHover = JBColor(Color(0xC8, 0x6E, 0x4A), Color(0xCC, 0x6E, 0x34))
     private val claudeOrangePressed = JBColor(Color(0xB5, 0x62, 0x3F), Color(0xB8, 0x62, 0x2E))
 
-    private val panelBg     = JBColor(Color(0xF7, 0xF7, 0xF8), Color(0x1A, 0x1A, 0x1A))
-    private val userBubbleBg = claudeOrange
-    private val userBubbleFg = Color.WHITE
-    private val aiBubbleBg   = JBColor(Color(0xE8, 0xE8, 0xEC), Color(0x2A, 0x2A, 0x2E))
-    private val aiBubbleFg   = JBColor(Color(0x1A, 0x1A, 0x1A), Color(0xD8, 0xD8, 0xD8))
-    private val inputBg      = JBColor(Color(0xFF, 0xFF, 0xFF), Color(0x28, 0x28, 0x28))
-    private val borderCol    = JBColor(Color(0xD0, 0xD0, 0xD0), Color(0x3C, 0x3C, 0x3C))
-    private val subtleText   = JBColor(Color(0x88, 0x88, 0x88), Color(0x70, 0x70, 0x70))
-    private val chipBg       = JBColor(Color(0xE4, 0xE4, 0xE8), Color(0x33, 0x33, 0x38))
-    private val chipBorder   = JBColor(Color(0xC8, 0xC8, 0xD0), Color(0x4A, 0x4A, 0x4E))
+    // Dark side-panel palette (Cursor-style)
+    private val sidePanelBg   = JBColor(Color(0xF2, 0xF2, 0xF2), Color(0x18, 0x18, 0x18))
+    private val cardBg        = JBColor(Color(0xE8, 0xE8, 0xE8), Color(0x22, 0x22, 0x22))
+    private val inputBg       = JBColor(Color(0xFF, 0xFF, 0xFF), Color(0x2A, 0x2A, 0x2A))
+    private val borderColor   = JBColor(Color(0xC0, 0xC0, 0xC0), Color(0x3C, 0x3C, 0x3C))
+    private val textColor     = JBColor(Color(0x1A, 0x1A, 0x1A), Color(0xD4, 0xD4, 0xD4))
+    private val subtleText    = JBColor(Color(0x80, 0x80, 0x80), Color(0x70, 0x70, 0x70))
 
-    // =====================================================================
-    //  CHAT LOG  (vertically stacked bubbles)
-    // =====================================================================
-
-    private val chatLog = JPanel().apply {
-        layout = BoxLayout(this, BoxLayout.Y_AXIS)
-        isOpaque = false
-        border = JBUI.Borders.empty(8, 4, 8, 4)
+    // ---- UI refs ----
+    private val cardPanel = JPanel(CardLayout()).apply {
+        isOpaque = true
     }
 
-    private val chatScroll = JBScrollPane(chatLog).apply {
-        isOpaque = false
-        viewport.isOpaque = false
-        border = JBUI.Borders.empty()
-        verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
-        horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-    }
-
-    // =====================================================================
-    //  COMPOSER (bottom input bar)
-    // =====================================================================
-
-    private val inputField = JBTextArea().apply {
-        rows = 3; lineWrap = true; wrapStyleWord = true
+    // VS Code / Cursor-style multi-line composer at the bottom
+    private val intentField = JBTextArea().apply {
+        rows = 4
+        lineWrap = true
+        wrapStyleWord = true
         font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
         isOpaque = true
-        try { emptyText.text = MyBundle.message("aiBuilder.intentHint") } catch (_: Exception) {}
+        try { emptyText.text = MyBundle.message("aiBuilder.intentHint") } catch (_: Exception) { }
+
+        addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusGained(e: java.awt.event.FocusEvent?) {
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(claudeOrange, JBUI.scale(10), 2),
+                    JBUI.Borders.empty(8, 12, 8, 12),
+                )
+                repaint()
+            }
+            override fun focusLost(e: java.awt.event.FocusEvent?) {
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(borderColor, JBUI.scale(10)),
+                    JBUI.Borders.empty(8, 12, 8, 12),
+                )
+                repaint()
+            }
+        })
+
+        inputMap.put(KeyStroke.getKeyStroke("control ENTER"), "sendPrompt")
+        actionMap.put("sendPrompt", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent?) { onBuildClicked() }
+        })
     }
 
     init {
-        isOpaque = true; background = panelBg
-        border = JBUI.Borders.empty()
+        isOpaque = true
+        background = sidePanelBg
+        border = JBUI.Borders.empty(12)
 
-        inputField.background = inputBg
-        inputField.foreground = aiBubbleFg
-        inputField.caretColor = aiBubbleFg
-        inputField.border = BorderFactory.createCompoundBorder(
-            RoundedBorder(borderCol, JBUI.scale(12)),
+        cardPanel.background = sidePanelBg
+
+        intentField.background = inputBg
+        intentField.foreground = textColor
+        intentField.caretColor = textColor
+        intentField.border = BorderFactory.createCompoundBorder(
+            RoundedBorder(borderColor, JBUI.scale(10)),
             JBUI.Borders.empty(8, 12, 8, 12),
         )
-        inputField.addFocusListener(object : java.awt.event.FocusAdapter() {
-            override fun focusGained(e: java.awt.event.FocusEvent?) {
-                inputField.border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(claudeOrange, JBUI.scale(12), 2),
-                    JBUI.Borders.empty(8, 12, 8, 12),
-                ); inputField.repaint()
-            }
-            override fun focusLost(e: java.awt.event.FocusEvent?) {
-                inputField.border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(borderCol, JBUI.scale(12)),
-                    JBUI.Borders.empty(8, 12, 8, 12),
-                ); inputField.repaint()
-            }
-        })
-        inputField.inputMap.put(KeyStroke.getKeyStroke("control ENTER"), "send")
-        inputField.actionMap.put("send", object : AbstractAction() {
-            override fun actionPerformed(e: java.awt.event.ActionEvent?) { onSend() }
-        })
 
-        val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onSend() }
-
-        val composer = JPanel(BorderLayout(0, JBUI.scale(4))).apply {
-            isOpaque = false; border = JBUI.Borders.empty(6, 8, 8, 8)
-        }
-        val inputScroll = JBScrollPane(inputField).apply {
-            isOpaque = false; viewport.isOpaque = false; border = null
-            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
-        }
-        composer.add(inputScroll, BorderLayout.CENTER)
-        val btnRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0)).apply { isOpaque = false }
-        btnRow.add(sendBtn)
-        composer.add(btnRow, BorderLayout.SOUTH)
-
-        // Welcome message
-        addAiBubble("Describe what you want to build and I'll ask a few questions to craft a detailed prompt for you.")
-
-        add(chatScroll, BorderLayout.CENTER)
-        add(composer, BorderLayout.SOUTH)
+        buildCards()
+        add(cardPanel, BorderLayout.CENTER)
+        showCard("IDLE")
         register(project, this)
     }
 
     fun receiveCode(selectedCode: String) {
-        val prompt = MyBundle.message("aiBuilder.selectionPromptPrefix") + "\n\n$selectedCode"
-        inputField.text = prompt
-        inputField.requestFocusInWindow()
+        resetToIdle()
+        val prompt = MyBundle.message("aiBuilder.selectionPromptPrefix") + "\n\n```python\n$selectedCode\n```"
+        intentField.text = prompt
+        intentField.requestFocusInWindow()
         ToolWindowManager.getInstance(project).getToolWindow("Build with AI")?.activate(null)
     }
 
-    override fun removeNotify() { super.removeNotify(); unregister(project) }
-
-    // =====================================================================
-    //  BUBBLE BUILDERS
-    // =====================================================================
-
-    /** Right-aligned user bubble */
-    private fun addUserBubble(text: String) {
-        val bubble = makeTextBubble(text, userBubbleBg, userBubbleFg, FlowLayout.RIGHT)
-        chatLog.add(bubble)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
+    override fun removeNotify() {
+        super.removeNotify()
+        unregister(project)
     }
-
-    /** Left-aligned AI bubble */
-    private fun addAiBubble(text: String) {
-        val bubble = makeTextBubble(text, aiBubbleBg, aiBubbleFg, FlowLayout.LEFT)
-        chatLog.add(bubble)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
-    }
-
-    /** Left-aligned AI bubble with typing animation */
-    private fun addAiBubbleAnimated(fullText: String, onDone: () -> Unit) {
-        val label = JBLabel("<html><body style='width:220px'></body></html>").apply {
-            foreground = aiBubbleFg
-            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
-            setAllowAutoWrapping(true)
-        }
-
-        val bubbleInner = object : JPanel(BorderLayout()) {
-            override fun paintComponent(g: Graphics) {
-                val g2 = g.create() as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = aiBubbleBg
-                g2.fill(RoundRectangle2D.Double(0.0, 0.0, width.toDouble(), height.toDouble(), JBUI.scale(16).toDouble(), JBUI.scale(16).toDouble()))
-                g2.dispose()
-            }
-        }.apply {
-            isOpaque = false
-            border = JBUI.Borders.empty(10, 14, 10, 14)
-            add(label, BorderLayout.CENTER)
-        }
-
-        val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-            add(bubbleInner)
-        }
-
-        chatLog.add(row)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
-
-        // Typing animation: reveal word by word
-        val words = fullText.split(" ")
-        var index = 0
-        val timer = Timer(35, null)
-        timer.addActionListener {
-            if (index < words.size) {
-                val partial = words.subList(0, index + 1).joinToString(" ")
-                label.text = "<html><body style='width:220px'>${htmlEscape(partial)}</body></html>"
-                bubbleInner.revalidate()
-                scrollToBottom()
-                index++
-            } else {
-                timer.stop()
-                // Final full text
-                label.text = "<html><body style='width:220px'>${htmlEscape(fullText)}</body></html>"
-                bubbleInner.revalidate()
-                scrollToBottom()
-                onDone()
-            }
-        }
-        timer.start()
-    }
-
-    /** Spinner bubble (left-aligned, italic) */
-    private fun addSpinnerBubble(text: String): JComponent {
-        val label = JBLabel(text).apply {
-            foreground = subtleText
-            font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D)
-        }
-        val bubbleInner = object : JPanel(BorderLayout()) {
-            override fun paintComponent(g: Graphics) {
-                val g2 = g.create() as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = aiBubbleBg
-                g2.fill(RoundRectangle2D.Double(0.0, 0.0, width.toDouble(), height.toDouble(), JBUI.scale(16).toDouble(), JBUI.scale(16).toDouble()))
-                g2.dispose()
-            }
-        }.apply {
-            isOpaque = false
-            border = JBUI.Borders.empty(10, 14, 10, 14)
-            add(label, BorderLayout.CENTER)
-        }
-        // Animate dots
-        val baseText = text
-        val dotTimer = Timer(400, null)
-        var dotCount = 0
-        dotTimer.addActionListener {
-            dotCount = (dotCount + 1) % 4
-            label.text = baseText + ".".repeat(dotCount)
-        }
-        dotTimer.start()
-        bubbleInner.putClientProperty("dotTimer", dotTimer)
-
-        val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-            add(bubbleInner)
-        }
-        chatLog.add(row)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
-        return row
-    }
-
-    private fun removeSpinner(spinner: JComponent?) {
-        if (spinner == null) return
-        // Stop dot animation
-        for (comp in (spinner as JPanel).components) {
-            if (comp is JPanel) {
-                val timer = comp.getClientProperty("dotTimer") as? Timer
-                timer?.stop()
-            }
-        }
-        val idx = chatLog.components.indexOf(spinner)
-        if (idx >= 0) {
-            chatLog.remove(idx)
-            // Remove the vertical strut after it too
-            if (idx < chatLog.componentCount) chatLog.remove(idx)
-        }
-        chatLog.revalidate(); chatLog.repaint()
-    }
-
-    /** Add question chips as an AI bubble with clickable options */
-    private fun addQuestionChips(q: QuestionDef) {
-        val outer = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            isOpaque = false
-        }
-
-        val questionLabel = JBLabel("<html><body style='width:220px'><b>${htmlEscape(q.question)}</b></body></html>").apply {
-            foreground = aiBubbleFg
-            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
-            setAllowAutoWrapping(true)
-            alignmentX = LEFT_ALIGNMENT
-            border = JBUI.Borders.empty(0, 0, 6, 0)
-        }
-        outer.add(questionLabel)
-
-        val chipRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(4))).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-        }
-
-        val customFieldHolder = JPanel(BorderLayout()).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(34))
-            isVisible = false
-        }
-        val customField = JBTextField().apply {
-            emptyText.text = MyBundle.message("aiBuilder.customHint")
-            background = inputBg; foreground = aiBubbleFg; caretColor = aiBubbleFg
-            border = BorderFactory.createCompoundBorder(
-                RoundedBorder(borderCol, JBUI.scale(10)),
-                JBUI.Borders.empty(4, 10, 4, 10),
-            )
-        }
-        val confirmBtn = styledButton(MyBundle.message("aiBuilder.confirmCustom"), primary = true) {
-            val typed = customField.text.trim()
-            if (typed.isNotEmpty()) selectAnswer(q.id, typed, chipRow, customFieldHolder)
-        }
-        val cfInner = JPanel(BorderLayout(JBUI.scale(6), 0)).apply { isOpaque = false }
-        cfInner.add(customField, BorderLayout.CENTER); cfInner.add(confirmBtn, BorderLayout.EAST)
-        customFieldHolder.add(cfInner, BorderLayout.CENTER)
-        customField.addActionListener { confirmBtn.doClick() }
-
-        for (option in q.options) {
-            val isCustom = option.endsWith("...")
-            chipRow.add(optionChip(option) { _ ->
-                if (isCustom) {
-                    customFieldHolder.isVisible = true; customField.requestFocusInWindow()
-                    outer.revalidate(); outer.repaint()
-                } else {
-                    selectAnswer(q.id, option, chipRow, customFieldHolder)
-                }
-            })
-        }
-
-        outer.add(chipRow)
-        outer.add(customFieldHolder)
-
-        // Wrap in a left-aligned bubble
-        val bubbleInner = object : JPanel(BorderLayout()) {
-            override fun paintComponent(g: Graphics) {
-                val g2 = g.create() as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = aiBubbleBg
-                g2.fill(RoundRectangle2D.Double(0.0, 0.0, width.toDouble(), height.toDouble(), JBUI.scale(16).toDouble(), JBUI.scale(16).toDouble()))
-                g2.dispose()
-            }
-        }.apply {
-            isOpaque = false; border = JBUI.Borders.empty(10, 14, 10, 14)
-            add(outer, BorderLayout.CENTER)
-        }
-
-        val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-            add(bubbleInner)
-        }
-        chatLog.add(row)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(8)))
-        scrollToBottom()
-    }
-
-    /** Add the "Anything else?" area + Generate Prompt button */
-    private fun addFinalControls() {
-        val outer = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            isOpaque = false
-            alignmentX = LEFT_ALIGNMENT
-        }
-
-        // "Anything else?" text area in an AI bubble
-        val noteLabel = JBLabel("<html><body style='width:220px'><b>${MyBundle.message("aiBuilder.anythingElse")}</b></body></html>").apply {
-            foreground = aiBubbleFg; setAllowAutoWrapping(true); alignmentX = LEFT_ALIGNMENT
-            border = JBUI.Borders.empty(0, 0, 6, 0)
-        }
-        val noteField = JBTextArea().apply {
-            rows = 2; lineWrap = true; wrapStyleWord = true
-            font = UIUtil.getLabelFont(); isOpaque = true
-            background = inputBg; foreground = aiBubbleFg; caretColor = aiBubbleFg
-            border = BorderFactory.createCompoundBorder(
-                RoundedBorder(borderCol, JBUI.scale(8)),
-                JBUI.Borders.empty(6, 8, 6, 8),
-            )
-        }
-        try { noteField.emptyText.text = MyBundle.message("aiBuilder.anythingElseHint") } catch (_: Exception) {}
-
-        val noteInner = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS); isOpaque = false
-            add(noteLabel); add(noteField)
-        }
-
-        val noteBubble = object : JPanel(BorderLayout()) {
-            override fun paintComponent(g: Graphics) {
-                val g2 = g.create() as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = aiBubbleBg
-                g2.fill(RoundRectangle2D.Double(0.0, 0.0, width.toDouble(), height.toDouble(), JBUI.scale(16).toDouble(), JBUI.scale(16).toDouble()))
-                g2.dispose()
-            }
-        }.apply { isOpaque = false; border = JBUI.Borders.empty(10, 14, 10, 14); add(noteInner, BorderLayout.CENTER) }
-
-        val noteRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-            add(noteBubble)
-        }
-        outer.add(noteRow)
-        outer.add(Box.createVerticalStrut(JBUI.scale(10)))
-
-        // Action buttons
-        val genBtn = styledButton(MyBundle.message("aiBuilder.sendToAiAssistant"), primary = true) {
-            val note = noteField.text.trim()
-            if (note.isNotEmpty()) answers["additional_notes"] = note
-            onGeneratePrompt()
-        }
-        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
-        val btnRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            add(genBtn); add(startOverBtn)
-        }
-        outer.add(btnRow)
-
-        chatLog.add(outer)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
-    }
-
-    /** Add copy + start over buttons after the prompt is shown */
-    private fun addPromptActions() {
-        val copyBtn = styledButton(MyBundle.message("aiBuilder.copyToClipboard"), primary = true) {
-            copyToClipboard(generatedPrompt)
-        }
-        val copiedLabel = JBLabel("").apply {
-            foreground = claudeOrange
-            font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D - 1f)
-        }
-        copyBtn.addActionListener {
-            copiedLabel.text = MyBundle.message("aiBuilder.copiedFeedback")
-            Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
-        }
-        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
-
-        val row = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            add(copyBtn); add(startOverBtn); add(copiedLabel)
-        }
-        chatLog.add(row)
-        chatLog.add(Box.createVerticalStrut(JBUI.scale(6)))
-        scrollToBottom()
-    }
-
-    private fun makeTextBubble(text: String, bg: Color, fg: Color, alignment: Int): JPanel {
-        val label = JBLabel("<html><body style='width:220px'>${htmlEscape(text)}</body></html>").apply {
-            foreground = fg
-            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
-            setAllowAutoWrapping(true)
-        }
-        val bubble = object : JPanel(BorderLayout()) {
-            override fun paintComponent(g: Graphics) {
-                val g2 = g.create() as Graphics2D
-                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g2.color = bg
-                g2.fill(RoundRectangle2D.Double(0.0, 0.0, width.toDouble(), height.toDouble(), JBUI.scale(16).toDouble(), JBUI.scale(16).toDouble()))
-                g2.dispose()
-            }
-        }.apply {
-            isOpaque = false; border = JBUI.Borders.empty(10, 14, 10, 14)
-            add(label, BorderLayout.CENTER)
-        }
-
-        return JPanel(FlowLayout(alignment, 0, 0)).apply {
-            isOpaque = false; alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-            add(bubble)
-        }
-    }
-
-    private fun scrollToBottom() {
-        chatLog.revalidate(); chatLog.repaint()
-        SwingUtilities.invokeLater {
-            val sb = chatScroll.verticalScrollBar
-            sb.value = sb.maximum
-        }
-    }
-
-    // =====================================================================
-    //  STYLED COMPONENTS
-    // =====================================================================
 
     private fun styledButton(text: String, primary: Boolean = false, action: () -> Unit): JButton {
         val radius = JBUI.scale(18)
-        val btnBg = if (primary) claudeOrange else JBColor(Color(0xDE, 0xDE, 0xDE), Color(0x2E, 0x2E, 0x2E))
-        val btnFg = if (primary) Color.WHITE else aiBubbleFg
-        val btnBorderCol = if (primary) claudeOrange else borderCol
+        val btnBg = if (primary) claudeOrange
+                    else JBColor(Color(0xDE, 0xDE, 0xDE), Color(0x2E, 0x2E, 0x2E))
+        val btnFg = if (primary) Color.WHITE else textColor
+        val btnBorderColor = if (primary) claudeOrange else borderColor
 
         return object : JButton(text) {
             init {
-                isOpaque = false; isFocusPainted = false; isContentAreaFilled = false
+                isOpaque = false
+                isFocusPainted = false
+                isContentAreaFilled = false
                 foreground = btnFg
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(btnBorderCol, radius), JBUI.Borders.empty(6, 16, 6, 16),
+                    RoundedBorder(btnBorderColor, radius),
+                    JBUI.Borders.empty(6, 16, 6, 16),
                 )
                 addActionListener { action() }
             }
+
             override fun paintComponent(g: Graphics) {
                 val g2 = g.create() as Graphics2D
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -550,25 +209,55 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     private fun optionChip(text: String, action: (JButton) -> Unit): JButton {
         val radius = JBUI.scale(14)
+        val chipBg = JBColor(Color(0xE4, 0xE4, 0xE8), Color(0x2E, 0x2E, 0x2E))
+        val chipBorderColor = JBColor(Color(0xC4, 0xC4, 0xCC), Color(0x48, 0x48, 0x48))
+        val selectedBg = claudeOrange
+
         return object : JButton(text) {
-            private var selected = false; private var locked = false
+            private var selected = false
+            private var locked = false
+
             init {
-                isOpaque = false; isFocusPainted = false; isContentAreaFilled = false
-                foreground = aiBubbleFg
+                isOpaque = false
+                isFocusPainted = false
+                isContentAreaFilled = false
+                foreground = textColor
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 1f)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(chipBorder, radius), JBUI.Borders.empty(4, 12, 4, 12),
+                    RoundedBorder(chipBorderColor, radius),
+                    JBUI.Borders.empty(4, 12, 4, 12),
                 )
                 addActionListener { if (!locked) action(this) }
             }
-            fun markSelected() { selected = true; locked = true; foreground = Color.WHITE; repaint() }
-            fun markDimmed() { locked = true; foreground = subtleText; repaint() }
+
+            fun markSelected() {
+                selected = true
+                foreground = Color.WHITE
+                repaint()
+            }
+
+            fun markUnselected() {
+                selected = false
+                foreground = textColor
+                repaint()
+            }
+
+            fun markDimmed() {
+                locked = true
+                foreground = subtleText
+                repaint()
+            }
+
+            fun lockChip() {
+                locked = true
+            }
+
             override fun paintComponent(g: Graphics) {
                 val g2 = g.create() as Graphics2D
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
                 val bg = when {
-                    selected -> claudeOrange
+                    selected -> selectedBg
                     !locked && model.isPressed -> chipBg.darker()
                     !locked && model.isRollover -> chipBg.brighter()
                     else -> chipBg
@@ -581,58 +270,504 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         }
     }
 
+    private fun sectionLabel(text: String) = JBLabel(text).apply {
+        font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D + 1f)
+        foreground = textColor
+        alignmentX = LEFT_ALIGNMENT
+        border = JBUI.Borders.empty(0, 0, 6, 0)
+    }
+
+    private fun subtitleLabel(text: String) = JBLabel(text).apply {
+        setAllowAutoWrapping(true)
+        foreground = subtleText
+        alignmentX = LEFT_ALIGNMENT
+        border = JBUI.Borders.empty(0, 0, 10, 0)
+    }
+
+    private fun buttonRow(vararg buttons: JButton) = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+        isOpaque = false
+        alignmentX = LEFT_ALIGNMENT
+        for (btn in buttons) add(btn)
+    }
+
+    // =====================================================================
+    //  CARD BUILDERS
+    // =====================================================================
+
+    private fun buildCards() {
+        cardPanel.add(buildIdleCard(), "IDLE")
+        cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.generatingQuestions")), "GENERATING_QUESTIONS")
+        cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.checkingFollowup")), "CHECKING_FOLLOWUP")
+        cardPanel.add(buildSpinnerCard(MyBundle.message("aiBuilder.generatingPrompt")), "GENERATING_PROMPT")
+    }
+
+    private fun buildIdleCard(): JPanel = JPanel(BorderLayout()).apply {
+        isOpaque = false
+
+        // Centered hint when empty
+        val centerArea = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            add(Box.createVerticalGlue())
+            add(JBLabel("<html><center>Describe what you want to build<br>and we'll ask a few questions<br>to generate a prompt for you.</center></html>").apply {
+                foreground = subtleText
+                font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
+                horizontalAlignment = SwingConstants.CENTER
+                alignmentX = CENTER_ALIGNMENT
+            })
+            add(Box.createVerticalGlue())
+        }
+        add(centerArea, BorderLayout.CENTER)
+
+        // Composer anchored to the bottom — VS Code / Cursor style
+        val composer = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
+            isOpaque = false
+            border = JBUI.Borders.emptyTop(8)
+        }
+
+        val textScroll = JBScrollPane(intentField).apply {
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+            isOpaque = false
+            viewport.isOpaque = false
+            border = null
+        }
+        composer.add(textScroll, BorderLayout.CENTER)
+
+        val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onBuildClicked() }
+        val btnRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, JBUI.scale(4))).apply { isOpaque = false }
+        btnRow.add(sendBtn)
+        composer.add(btnRow, BorderLayout.SOUTH)
+
+        add(composer, BorderLayout.SOUTH)
+    }
+
+    private fun buildSpinnerCard(message: String): JPanel = JPanel(BorderLayout()).apply {
+        isOpaque = false
+        add(JBLabel(message).apply {
+            horizontalAlignment = SwingConstants.CENTER
+            foreground = subtleText
+            font = UIUtil.getLabelFont().deriveFont(Font.ITALIC)
+        }, BorderLayout.CENTER)
+    }
+
+    private fun buildAnsweringCard(): JComponent {
+        val outer = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            border = JBUI.Borders.empty(4)
+        }
+
+        outer.add(sectionLabel(htmlEscape(userIntent)))
+        outer.add(Box.createVerticalStrut(JBUI.scale(6)))
+
+        for (q in questions) {
+            val card = JPanel().apply {
+                layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                isOpaque = true
+                background = cardBg
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(borderColor, JBUI.scale(12)),
+                    JBUI.Borders.empty(JBUI.scale(12)),
+                )
+                alignmentX = LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+            }
+
+            val typeHint = if (q.multiSelect) " (select all that apply)" else ""
+            card.add(JBLabel("<html><b>${htmlEscape(q.question)}$typeHint</b></html>").apply {
+                foreground = textColor
+                alignmentX = LEFT_ALIGNMENT
+                border = JBUI.Borders.empty(0, 0, 8, 0)
+            })
+
+            val chipRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), JBUI.scale(4))).apply {
+                isOpaque = false
+                alignmentX = LEFT_ALIGNMENT
+            }
+
+            val customFieldHolder = JPanel(BorderLayout()).apply {
+                isOpaque = false
+                alignmentX = LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(34))
+                isVisible = false
+            }
+
+            val customField = JBTextField().apply {
+                emptyText.text = MyBundle.message("aiBuilder.customHint")
+                background = inputBg
+                foreground = textColor
+                caretColor = textColor
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(borderColor, JBUI.scale(10)),
+                    JBUI.Borders.empty(4, 10, 4, 10),
+                )
+            }
+
+            if (q.multiSelect) {
+                // --- MULTI-SELECT: chips toggle on/off, confirm button commits ---
+                val selectedSet = mutableSetOf<String>()
+
+                val confirmBtn = styledButton(MyBundle.message("aiBuilder.confirmCustom"), primary = true) {
+                    val typed = customField.text.trim()
+                    if (typed.isNotEmpty()) selectedSet.add(typed)
+                    if (selectedSet.isNotEmpty()) {
+                        answers[q.id] = selectedSet.joinToString(", ")
+                        lockMultiSelectChips(chipRow, selectedSet)
+                        customFieldHolder.isVisible = false
+                    }
+                }
+                val cfInner = JPanel(BorderLayout(JBUI.scale(6), 0)).apply { isOpaque = false }
+                cfInner.add(customField, BorderLayout.CENTER)
+                cfInner.add(confirmBtn, BorderLayout.EAST)
+                customFieldHolder.add(cfInner, BorderLayout.CENTER)
+                customField.addActionListener { confirmBtn.doClick() }
+
+                // Add a "Done" button that appears below the chips
+                val doneHolder = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(6), 0)).apply {
+                    isOpaque = false; alignmentX = LEFT_ALIGNMENT
+                }
+                val doneBtn = styledButton("Done", primary = true) {
+                    if (selectedSet.isNotEmpty()) {
+                        answers[q.id] = selectedSet.joinToString(", ")
+                        lockMultiSelectChips(chipRow, selectedSet)
+                        doneHolder.isVisible = false
+                        customFieldHolder.isVisible = false
+                    }
+                }
+                doneHolder.add(doneBtn)
+
+                for (option in q.options) {
+                    val isCustomTrigger = option.endsWith("...")
+                    chipRow.add(optionChip(option) { btn ->
+                        if (isCustomTrigger) {
+                            customFieldHolder.isVisible = true
+                            customField.requestFocusInWindow()
+                            card.revalidate(); card.repaint()
+                        } else {
+                            // Toggle selection
+                            if (option in selectedSet) {
+                                selectedSet.remove(option)
+                                try { btn.javaClass.getMethod("markUnselected").invoke(btn) } catch (_: Exception) {}
+                            } else {
+                                selectedSet.add(option)
+                                try { btn.javaClass.getMethod("markSelected").invoke(btn) } catch (_: Exception) {}
+                            }
+                            doneHolder.isVisible = selectedSet.isNotEmpty()
+                            card.revalidate(); card.repaint()
+                        }
+                    })
+                }
+
+                card.add(chipRow)
+                card.add(customFieldHolder)
+                card.add(doneHolder)
+                doneHolder.isVisible = false
+            } else {
+                // --- SINGLE SELECT: original behavior ---
+                val confirmBtn = styledButton(MyBundle.message("aiBuilder.confirmCustom"), primary = true) {
+                    val typed = customField.text.trim()
+                    if (typed.isNotEmpty()) selectAnswer(q.id, typed, chipRow, customFieldHolder)
+                }
+                val cfInner = JPanel(BorderLayout(JBUI.scale(6), 0)).apply { isOpaque = false }
+                cfInner.add(customField, BorderLayout.CENTER)
+                cfInner.add(confirmBtn, BorderLayout.EAST)
+                customFieldHolder.add(cfInner, BorderLayout.CENTER)
+                customField.addActionListener { confirmBtn.doClick() }
+
+                for (option in q.options) {
+                    val isCustomTrigger = option.endsWith("...")
+                    chipRow.add(optionChip(option) { _ ->
+                        if (isCustomTrigger) {
+                            customFieldHolder.isVisible = true
+                            customField.requestFocusInWindow()
+                            card.revalidate(); card.repaint()
+                        } else {
+                            selectAnswer(q.id, option, chipRow, customFieldHolder)
+                        }
+                    })
+                }
+
+                card.add(chipRow)
+                card.add(customFieldHolder)
+            }
+
+            outer.add(card)
+            outer.add(Box.createVerticalStrut(JBUI.scale(10)))
+        }
+
+        // "Anything else?" — centered
+        val extraCard = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = true
+            background = cardBg
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(borderColor, JBUI.scale(12)),
+                JBUI.Borders.empty(JBUI.scale(12)),
+            )
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+        }
+        extraCard.add(JBLabel("<html><b>${MyBundle.message("aiBuilder.anythingElse")}</b></html>").apply {
+            foreground = textColor
+            alignmentX = CENTER_ALIGNMENT
+            border = JBUI.Borders.empty(0, 0, 8, 0)
+        })
+        val extraField = JBTextArea().apply {
+            rows = 3
+            lineWrap = true
+            wrapStyleWord = true
+            font = UIUtil.getLabelFont()
+            isOpaque = true
+            background = inputBg
+            foreground = textColor
+            caretColor = textColor
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(borderColor, JBUI.scale(8)),
+                JBUI.Borders.empty(6, 8, 6, 8),
+            )
+        }
+        try { extraField.emptyText.text = MyBundle.message("aiBuilder.anythingElseHint") } catch (_: Exception) { }
+        extraCard.add(extraField)
+        extraCard.add(Box.createVerticalStrut(JBUI.scale(8)))
+        val addNoteBtn = styledButton(MyBundle.message("aiBuilder.addNote")) {
+            val note = extraField.text.trim()
+            if (note.isNotEmpty()) {
+                answers["additional_notes"] = note
+                extraField.isEditable = false
+                extraField.background = cardBg
+            }
+        }
+        addNoteBtn.alignmentX = CENTER_ALIGNMENT
+        extraCard.add(addNoteBtn)
+
+        outer.add(extraCard)
+        outer.add(Box.createVerticalStrut(JBUI.scale(12)))
+
+        val continueBtn = styledButton(MyBundle.message("aiBuilder.sendToAiAssistant"), primary = true) { onContinue() }
+        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
+
+        outer.add(buttonRow(continueBtn, startOverBtn))
+        outer.add(Box.createVerticalGlue())
+
+        return JBScrollPane(outer).apply {
+            isOpaque = false
+            viewport.isOpaque = false
+            border = JBUI.Borders.empty()
+            verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }
+    }
+
+    private fun buildPromptSentCard(): JComponent {
+        val outer = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            border = JBUI.Borders.empty(4)
+        }
+
+        outer.add(sectionLabel(MyBundle.message("aiBuilder.promptSentTitle")))
+        outer.add(subtitleLabel(MyBundle.message("aiBuilder.promptSentHint")))
+
+        // Render prompt as HTML for better readability (markdown → HTML)
+        val promptPane = JEditorPane("text/html", markdownToHtml(generatedPrompt)).apply {
+            isEditable = false
+            isOpaque = true
+            background = cardBg
+            foreground = textColor
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(borderColor, JBUI.scale(12)),
+                JBUI.Borders.empty(14, 14, 14, 14),
+            )
+            putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
+            font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
+        }
+        val scrollPrompt = JBScrollPane(promptPane).apply {
+            alignmentX = LEFT_ALIGNMENT
+            preferredSize = Dimension(0, JBUI.scale(300))
+            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(500))
+            isOpaque = false
+            viewport.isOpaque = false
+            border = JBUI.Borders.empty()
+        }
+        outer.add(scrollPrompt)
+        outer.add(Box.createVerticalStrut(JBUI.scale(14)))
+
+        // Copy + feedback label
+        val copyBtn = styledButton(MyBundle.message("aiBuilder.copyToClipboard"), primary = true) {
+            copyToClipboard(generatedPrompt)
+        }
+        val copiedLabel = JBLabel("").apply {
+            foreground = claudeOrange
+            font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D - 1f)
+        }
+        copyBtn.addActionListener {
+            copiedLabel.text = MyBundle.message("aiBuilder.copiedFeedback")
+            Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
+        }
+
+        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
+
+        val actionRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+        }
+        actionRow.add(copyBtn)
+        actionRow.add(startOverBtn)
+        actionRow.add(copiedLabel)
+        outer.add(actionRow)
+        outer.add(Box.createVerticalGlue())
+
+        return JBScrollPane(outer).apply {
+            isOpaque = false
+            viewport.isOpaque = false
+            border = JBUI.Borders.empty()
+            verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }
+    }
+
+    private fun buildErrorCard(): JPanel = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = false
+        border = JBUI.Borders.empty(4)
+
+        add(JBLabel(MyBundle.message("aiBuilder.errorTitle")).apply {
+            font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D + 1f)
+            foreground = JBColor.RED
+            alignmentX = LEFT_ALIGNMENT
+            border = JBUI.Borders.empty(0, 0, 8, 0)
+        })
+        add(JBLabel("<html>${htmlEscape(errorMessage)}</html>").apply {
+            setAllowAutoWrapping(true)
+            foreground = textColor
+            alignmentX = LEFT_ALIGNMENT
+            border = JBUI.Borders.empty(0, 0, 12, 0)
+        })
+
+        val retryBtn = styledButton(MyBundle.message("aiBuilder.retry"), primary = true) { onBuildClicked() }
+        val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
+        add(buttonRow(retryBtn, startOverBtn))
+        add(Box.createVerticalGlue())
+    }
+
     // =====================================================================
     //  ACTIONS
     // =====================================================================
 
-    private fun onSend() {
-        val text = inputField.text.trim()
+    private fun onBuildClicked() {
+        val text = intentField.text.trim()
         if (text.isEmpty()) return
         userIntent = text
-        inputField.text = ""
         answers.clear()
-
-        addUserBubble(userIntent)
-
-        val spinner = addSpinnerBubble(MyBundle.message("aiBuilder.generatingQuestions"))
+        followUpRound = 0
+        transitionTo(State.GENERATING_QUESTIONS)
 
         ApplicationManager.getApplication().executeOnPooledThread {
             val systemPrompt = """
                 You are a prompt-generation assistant for pycharm assistant AI. The user wants: "$userIntent".
                 Generate 3-5 clarifying questions to gather specifics before writing the detailed prompt.
+
+                Each question can be one of two types:
+                - "buttons" — user picks exactly ONE option (use for either/or choices)
+                - "multi_select" — user can pick MULTIPLE options (use for preferences, features, or anything where several choices make sense together)
+
+                Always include "Custom..." as the last option so the user can type their own answer.
+
                 Respond ONLY as a JSON array (no markdown fences, no explanation):
                 [
-                  { "id": "short_id", "question": "Your question?", "type": "buttons", "options": ["Opt1", "Opt2", "Custom..."] }
+                  { "id": "short_id", "question": "Your question?", "type": "buttons", "options": ["Opt1", "Opt2", "Custom..."] },
+                  { "id": "another_id", "question": "Which features?", "type": "multi_select", "options": ["Feature A", "Feature B", "Feature C", "Custom..."] }
                 ]
             """.trimIndent()
 
             val result = openAi.complete(systemPrompt, userIntent)
             ApplicationManager.getApplication().invokeLater {
-                removeSpinner(spinner)
                 result.fold(
                     onSuccess = { raw ->
                         val parsed = parseQuestions(raw)
                         if (parsed.isEmpty()) {
-                            addAiBubble(MyBundle.message("aiBuilder.errorParseQuestions"))
+                            errorMessage = MyBundle.message("aiBuilder.errorParseQuestions")
+                            transitionTo(State.ERROR)
                         } else {
                             questions = parsed
-                            for (q in questions) addQuestionChips(q)
-                            addFinalControls()
+                            transitionTo(State.ANSWERING)
                         }
                     },
                     onFailure = { ex ->
                         log.warn("Question generation failed", ex)
-                        addAiBubble("Something went wrong: ${ex.message ?: "Unknown error"}")
+                        errorMessage = ex.message ?: "Unknown error"
+                        transitionTo(State.ERROR)
                     },
                 )
             }
         }
     }
 
-    private fun onGeneratePrompt() {
-        addUserBubble("Generate my prompt")
+    private fun onContinue() {
+        // After the first round, check if we need follow-up questions (max 2 follow-up rounds)
+        if (followUpRound < 2) {
+            transitionTo(State.CHECKING_FOLLOWUP)
 
-        val spinner = addSpinnerBubble(MyBundle.message("aiBuilder.generatingPrompt"))
+            val answersBlock = answers.entries.joinToString("\n") { "- ${it.key}: ${it.value}" }
+
+            ApplicationManager.getApplication().executeOnPooledThread {
+                val systemPrompt = """
+                    You are a prompt-generation assistant. The user wants: "$userIntent".
+                    They have answered these clarifying questions so far:
+                    $answersBlock
+
+                    Decide if you have enough detail to write a thorough, detailed prompt, or if
+                    you need 1-3 more follow-up questions to fill gaps.
+
+                    If you have enough detail, respond with exactly: READY
+
+                    If you need more questions, respond ONLY as a JSON array (same format as before,
+                    no markdown fences, no explanation):
+                    [
+                      { "id": "short_id", "question": "Follow-up question?", "type": "buttons", "options": ["Opt1", "Opt2", "Custom..."] }
+                    ]
+
+                    Use "type": "multi_select" for questions where multiple answers apply (preferences, features).
+                    Use "type": "buttons" for single-choice questions.
+                    Always include "Custom..." as the last option.
+                """.trimIndent()
+
+                val result = openAi.complete(systemPrompt, "Check if follow-up questions are needed.")
+                ApplicationManager.getApplication().invokeLater {
+                    result.fold(
+                        onSuccess = { raw ->
+                            val trimmed = raw.trim()
+                            if (trimmed.startsWith("READY") || trimmed == "READY") {
+                                // Good enough — generate the prompt
+                                onGeneratePrompt()
+                            } else {
+                                val parsed = parseQuestions(trimmed)
+                                if (parsed.isEmpty()) {
+                                    // Couldn't parse follow-ups, just generate
+                                    onGeneratePrompt()
+                                } else {
+                                    followUpRound++
+                                    questions = parsed
+                                    transitionTo(State.ANSWERING)
+                                }
+                            }
+                        },
+                        onFailure = { _ ->
+                            // If follow-up check fails, just generate the prompt
+                            onGeneratePrompt()
+                        },
+                    )
+                }
+            }
+        } else {
+            // Already had 2 follow-up rounds, go straight to prompt generation
+            onGeneratePrompt()
+        }
+    }
+
+    private fun onGeneratePrompt() {
+        transitionTo(State.GENERATING_PROMPT)
 
         val answersBlock = answers.entries.joinToString("\n") { "- ${it.key}: ${it.value}" }
 
@@ -667,22 +802,24 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
             val result = openAi.complete(systemPrompt, userMessage)
             ApplicationManager.getApplication().invokeLater {
-                removeSpinner(spinner)
                 result.fold(
                     onSuccess = { prompt ->
                         generatedPrompt = prompt.trim()
                         copyToClipboard(generatedPrompt)
-                        addAiBubbleAnimated(generatedPrompt) {
-                            addPromptActions()
-                        }
+                        transitionTo(State.PROMPT_SENT)
                     },
                     onFailure = { ex ->
                         log.warn("Prompt generation failed", ex)
-                        addAiBubble("Something went wrong: ${ex.message ?: "Unknown error"}")
+                        errorMessage = ex.message ?: "Unknown error"
+                        transitionTo(State.ERROR)
                     },
                 )
             }
         }
+    }
+
+    private fun copyToClipboard(text: String) {
+        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
     }
 
     private fun selectAnswer(questionId: String, value: String, chipRow: JPanel, customFieldHolder: JPanel) {
@@ -691,25 +828,96 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         for (comp in chipRow.components) {
             if (comp is JButton) {
                 try {
-                    if (comp.text == value) comp.javaClass.getMethod("markSelected").invoke(comp)
+                    if (comp.text == value) {
+                        comp.javaClass.getMethod("markSelected").invoke(comp)
+                    } else {
+                        comp.javaClass.getMethod("markDimmed").invoke(comp)
+                    }
+                    comp.javaClass.getMethod("lockChip").invoke(comp)
+                } catch (_: Exception) { comp.isEnabled = false }
+            }
+        }
+    }
+
+    /** Lock all chips in a multi-select row after the user clicks Done */
+    private fun lockMultiSelectChips(chipRow: JPanel, selectedSet: Set<String>) {
+        for (comp in chipRow.components) {
+            if (comp is JButton) {
+                try {
+                    if (comp.text in selectedSet) comp.javaClass.getMethod("markSelected").invoke(comp)
                     else comp.javaClass.getMethod("markDimmed").invoke(comp)
+                    comp.javaClass.getMethod("lockChip").invoke(comp)
                 } catch (_: Exception) { comp.isEnabled = false }
             }
         }
     }
 
     private fun resetToIdle() {
-        userIntent = ""; questions = emptyList(); answers.clear()
+        userIntent = ""
+        intentField.text = ""
+        questions = emptyList()
+        answers.clear()
+        followUpRound = 0
         generatedPrompt = ""
-        chatLog.removeAll()
-        addAiBubble("Describe what you want to build and I'll ask a few questions to craft a detailed prompt for you.")
-        chatLog.revalidate(); chatLog.repaint()
-        inputField.text = ""
-        inputField.requestFocusInWindow()
+        errorMessage = ""
+        transitionTo(State.IDLE)
     }
 
-    private fun copyToClipboard(text: String) {
-        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+    // =====================================================================
+    //  STATE MACHINE
+    // =====================================================================
+
+    private fun transitionTo(newState: State) {
+        state = newState
+        when (newState) {
+            State.IDLE -> showCard("IDLE")
+            State.GENERATING_QUESTIONS -> showCard("GENERATING_QUESTIONS")
+            State.CHECKING_FOLLOWUP -> showCard("CHECKING_FOLLOWUP")
+            State.GENERATING_PROMPT -> showCard("GENERATING_PROMPT")
+            State.ANSWERING -> { replaceCard("ANSWERING", buildAnsweringCard()); showCard("ANSWERING") }
+            State.PROMPT_SENT -> { replaceCard("PROMPT_SENT", buildPromptSentCard()); showCard("PROMPT_SENT") }
+            State.ERROR -> { replaceCard("ERROR", buildErrorCard()); showCard("ERROR") }
+        }
+    }
+
+    private fun showCard(name: String) {
+        (cardPanel.layout as CardLayout).show(cardPanel, name)
+    }
+
+    private fun replaceCard(name: String, panel: JComponent) {
+        for (i in cardPanel.componentCount - 1 downTo 0) {
+            if (cardPanel.getComponent(i).name == name) { cardPanel.remove(i); break }
+        }
+        panel.name = name
+        cardPanel.add(panel, name)
+    }
+
+    // =====================================================================
+    //  MARKDOWN → HTML  (simple converter for display)
+    // =====================================================================
+
+    private fun markdownToHtml(md: String): String {
+        val sb = StringBuilder("<html><body style='font-family:sans-serif;margin:0;padding:0;'>")
+        val lines = md.lines()
+        var inCodeBlock = false
+        for (line in lines) {
+            when {
+                line.startsWith("```") -> {
+                    if (inCodeBlock) { sb.append("</pre>"); inCodeBlock = false }
+                    else { sb.append("<pre style='background:#2a2a2a;color:#d4d4d4;padding:8px;border-radius:4px;white-space:pre-wrap;word-wrap:break-word;'>"); inCodeBlock = true }
+                }
+                inCodeBlock -> sb.append(htmlEscape(line)).append("\n")
+                line.startsWith("### ") -> sb.append("<h4 style='margin:6px 0 2px'>${htmlEscape(line.drop(4))}</h4>")
+                line.startsWith("## ")  -> sb.append("<h3 style='margin:8px 0 2px'>${htmlEscape(line.drop(3))}</h3>")
+                line.startsWith("# ")   -> sb.append("<h2 style='margin:8px 0 2px'>${htmlEscape(line.drop(2))}</h2>")
+                line.startsWith("- ")   -> sb.append("<li style='margin:1px 0'>${htmlEscape(line.drop(2))}</li>")
+                line.isBlank() -> sb.append("<br>")
+                else -> sb.append("<p style='margin:2px 0'>").append(htmlEscape(line)).append("</p>")
+            }
+        }
+        if (inCodeBlock) sb.append("</pre>")
+        sb.append("</body></html>")
+        return sb.toString()
     }
 
     // =====================================================================
@@ -729,9 +937,12 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 val question = extractStringField(obj, "question") ?: continue
                 val options = extractStringArray(obj, "options")
                 if (options.isEmpty()) continue
-                results.add(QuestionDef(id, question, options))
+                val type = extractStringField(obj, "type") ?: "buttons"
+                results.add(QuestionDef(id, question, options, multiSelect = type == "multi_select"))
             }
-        } catch (e: Exception) { log.warn("Failed to parse questions JSON", e) }
+        } catch (e: Exception) {
+            log.warn("Failed to parse questions JSON", e)
+        }
         return results
     }
 
@@ -782,5 +993,5 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
     }
 
     private fun htmlEscape(text: String) =
-        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
