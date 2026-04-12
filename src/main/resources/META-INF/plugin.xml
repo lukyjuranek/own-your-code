@@ -14,7 +14,8 @@
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.AiBuilderFactory" id="Own your prompt" anchor="right" icon="/icons/duck.svg" />
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.SavedPromptsFactory"
             id="Saved Prompts"
-            anchor="right" />
+            anchor="right"
+            icon="/icons/crow.svg"/>
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.MyProjectActivity" />
         <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.PromptRepository"/>
     </extensions>
