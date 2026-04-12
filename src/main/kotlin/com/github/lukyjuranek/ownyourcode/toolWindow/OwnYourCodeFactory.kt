@@ -25,6 +25,7 @@ import com.github.lukyjuranek.ownyourcode.MyBundle
 import com.github.lukyjuranek.ownyourcode.code.CodeSectionEvent
 import com.github.lukyjuranek.ownyourcode.code.CodeSectionNotifier
 import com.github.lukyjuranek.ownyourcode.services.CodeSectionTrackerService
+import com.github.lukyjuranek.ownyourcode.services.PromptRepository
 import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Container
@@ -34,7 +35,11 @@ import java.nio.file.Paths
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JList
+import javax.swing.JOptionPane
 import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.ListSelectionModel
 import javax.swing.ScrollPaneConstants
 
 class OwnYourCodeFactory : ToolWindowFactory {
@@ -99,6 +104,115 @@ class OwnYourCodeFactory : ToolWindowFactory {
                     is Container -> disposeEditorsIn(c)
                 }
             }
+        }
+
+        // ── Symbol extraction (Python-first) ─────────────────────────────
+        fun extractSymbolName(snippet: String): String? {
+            val defRegex   = Regex("""^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(""", RegexOption.MULTILINE)
+            val classRegex = Regex("""^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)\s*[:(]""",         RegexOption.MULTILINE)
+            return defRegex.find(snippet)?.groupValues?.get(1)
+                ?: classRegex.find(snippet)?.groupValues?.get(1)
+        }
+
+        // ── "Add to prompt" dialog ────────────────────────────────────────
+        fun showAddToPromptDialog(section: CodeSectionEvent) {
+            val repo    = PromptRepository.getInstance(project)
+            val allRows = repo.findAll()          // newest first
+
+            if (allRows.isEmpty()) {
+                JOptionPane.showMessageDialog(
+                    null,
+                    "No saved prompts yet. Generate and save a prompt first.",
+                    "No prompts",
+                    JOptionPane.INFORMATION_MESSAGE,
+                )
+                return
+            }
+
+            // Split: without code first, then with code
+            val withoutCode = allRows.filter { it.generatedCode.isNullOrBlank() }
+            val withCode    = allRows.filter { !it.generatedCode.isNullOrBlank() }
+            val ordered     = withoutCode + withCode
+
+            // Build display labels
+            fun formatDate(iso: String): String = try {
+                val inst = java.time.Instant.parse(iso)
+                val ldt  = java.time.LocalDateTime.ofInstant(inst, java.time.ZoneId.systemDefault())
+                java.time.format.DateTimeFormatter.ofPattern("dd MMM HH:mm").format(ldt)
+            } catch (_: Exception) { iso }
+
+            val labels = ordered.map { row ->
+                val preview = row.prompt.lines().first().take(60).let {
+                    if (row.prompt.lines().first().length > 60) "$it…" else it
+                }
+                val codeFlag = if (!row.generatedCode.isNullOrBlank()) " [+code]" else ""
+                "#${row.id}  ${formatDate(row.createdAt)}$codeFlag — $preview"
+            }.toTypedArray()
+
+            // Separator index between the two groups
+            val separatorIdx = withoutCode.size
+
+            val list = JList(labels).apply {
+                selectionMode = ListSelectionModel.SINGLE_SELECTION
+                selectedIndex = 0
+                // Grey out items that already have code (still selectable)
+                cellRenderer = javax.swing.DefaultListCellRenderer().let { base ->
+                    javax.swing.ListCellRenderer<Any> { l, value, index, isSelected, cellHasFocus ->
+                        base.getListCellRendererComponent(l, value, index, isSelected, cellHasFocus).also { comp ->
+                            if (index >= separatorIdx && !isSelected) {
+                                comp.foreground = java.awt.Color(0x99, 0x99, 0x99)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section headers panel
+            val panel = JPanel(java.awt.BorderLayout(0, JBUI.scale(6))).apply {
+                border = JBUI.Borders.empty(4)
+                val headerLabel = JBLabel("<html>" +
+                    "<b>Without code</b> (${withoutCode.size})  →  shown first<br>" +
+                    "<span style='color:gray'>With code (${withCode.size})  →  shown after</span>" +
+                    "</html>")
+                add(headerLabel, java.awt.BorderLayout.NORTH)
+                add(JScrollPane(list).apply {
+                    preferredSize = Dimension(JBUI.scale(480), JBUI.scale(260))
+                }, java.awt.BorderLayout.CENTER)
+            }
+
+            val result = JOptionPane.showConfirmDialog(
+                null,
+                panel,
+                "Add context to prompt",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE,
+            )
+            if (result != JOptionPane.OK_OPTION) return
+
+            val selectedIdx = list.selectedIndex
+            if (selectedIdx < 0) return
+            val selectedRow = ordered[selectedIdx]
+
+            // Build the context line
+            val fileName   = Paths.get(section.filePath).fileName?.toString() ?: section.filePath
+            val symbolName = extractSymbolName(textForSection(section))
+            val contextLine = if (symbolName != null) {
+                "\n\n### Context\n`$symbolName` in `$fileName` (lines ${section.startLine}–${section.endLine})"
+            } else {
+                "\n\n### Context\n`$fileName` lines ${section.startLine}–${section.endLine}"
+            }
+
+            // Append to the prompt text and save back
+            val updatedCode = (selectedRow.generatedCode?.trimEnd() ?: "") + contextLine
+            repo.deleteById(selectedRow.id)
+            val newId = repo.save(selectedRow.prompt, updatedCode)
+
+            JOptionPane.showMessageDialog(
+                null,
+                "Context added to prompt #${selectedRow.id} → saved as #$newId.",
+                "Done",
+                JOptionPane.INFORMATION_MESSAGE,
+            )
         }
 
         fun createBlockPanel(section: CodeSectionEvent, blockIndex: Int): JPanel {
@@ -187,6 +301,12 @@ class OwnYourCodeFactory : ToolWindowFactory {
             val buttonRow = JPanel(BorderLayout()).apply {
                 border = JBUI.Borders.empty(4, 8, 0, 8)
                 alignmentX = Component.LEFT_ALIGNMENT
+
+                val addToPromptBtn = JButton("Add to prompt").apply {
+                    addActionListener { showAddToPromptDialog(section) }
+                }
+                add(addToPromptBtn, BorderLayout.WEST)
+
                 add(
                     JButton(MyBundle.message("hideSnippet")).apply {
                         addActionListener { tracker.removeAt(blockIndex) }

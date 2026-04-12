@@ -873,12 +873,22 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     if (it.length > 200) it.take(200) + "…" else it
                 }
 
+                val hasCode = !row.generatedCode.isNullOrBlank()
+
+                // Cards with code → subtle green tint; without → default card background
+                val cardBgColor = if (hasCode)
+                    JBColor(Color(0xE6, 0xF4, 0xEA), Color(0x1E, 0x2D, 0x22))
+                else cardBg
+                val cardBorderColor = if (hasCode)
+                    JBColor(Color(0x81, 0xC9, 0x95), Color(0x3A, 0x6E, 0x4A))
+                else borderColor
+
                 val card = JPanel().apply {
                     layout = BorderLayout(JBUI.scale(8), JBUI.scale(4))
                     isOpaque = true
-                    background = cardBg
+                    background = cardBgColor
                     border = BorderFactory.createCompoundBorder(
-                        RoundedBorder(borderColor, JBUI.scale(10)),
+                        RoundedBorder(cardBorderColor, JBUI.scale(10)),
                         JBUI.Borders.empty(JBUI.scale(10)),
                     )
                     alignmentX = LEFT_ALIGNMENT
@@ -895,10 +905,13 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
                 }
 
-                val hasCode = !row.generatedCode.isNullOrBlank()
-                val codeTag = JBLabel(if (hasCode) "+ code" else "").apply {
-                    font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D - 2f)
-                    foreground = claudeOrange
+                val codeBadgeBg = JBColor(Color(0x2E, 0x7D, 0x42), Color(0x3A, 0xA8, 0x58))
+                val codeBadge = JBLabel(if (hasCode) "  + code  " else "  no code  ").apply {
+                    font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D - 2f)
+                    foreground = if (hasCode) Color.WHITE else subtleText
+                    isOpaque = true
+                    background = if (hasCode) codeBadgeBg else JBColor(Color(0xD8, 0xD8, 0xD8), Color(0x33, 0x33, 0x33))
+                    border = JBUI.Borders.empty(2, 6, 2, 6)
                 }
 
                 val textCol = JPanel().apply {
@@ -907,10 +920,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     add(dateLabel)
                     add(Box.createVerticalStrut(JBUI.scale(4)))
                     add(previewLabel)
-                    if (hasCode) {
-                        add(Box.createVerticalStrut(JBUI.scale(2)))
-                        add(codeTag)
-                    }
+                    add(Box.createVerticalStrut(JBUI.scale(6)))
+                    add(codeBadge)
                 }
 
                 val copyBtn = styledButton("Copy") { copyToClipboard(row.prompt) }

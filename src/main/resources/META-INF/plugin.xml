@@ -12,6 +12,9 @@
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" icon="/icons/owl.svg"/>
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.KnowYourCodeFactory" id="KnowYourCode" anchor="right" />
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.AiBuilderFactory" id="Own your prompt" anchor="right" icon="/icons/duck.svg" />
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.SavedPromptsFactory"
+            id="Saved Prompts"
+            anchor="right" />
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.MyProjectActivity" />
         <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.PromptRepository"/>
     </extensions>
