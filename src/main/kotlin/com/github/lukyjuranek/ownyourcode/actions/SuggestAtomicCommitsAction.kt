@@ -20,6 +20,13 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
 
         if (changes.isEmpty()) {
             // Show a notification or just return
+            com.intellij.notification.NotificationGroupManager.getInstance()
+                .getNotificationGroup("own-your-code")
+                .createNotification(
+                    "No uncommitted changes found in the default changelist.",
+                    com.intellij.notification.NotificationType.WARNING
+                )
+                .notify(project)
             return
         }
 
@@ -60,7 +67,7 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
 
             if (changesToMove.isNotEmpty()) {
                 if (suggestion.isReady) {
-                    val newList = changeListManager.addChangeList(suggestion.message, "AI Suggested atomic commit")
+                    val newList = changeListManager.addChangeList(suggestion.message, "${suggestion.title}\n\n${suggestion.reasoning}")
                     changeListManager.moveChangesTo(newList, *changesToMove.toTypedArray())
                     readyCount += changesToMove.size
                 } else {

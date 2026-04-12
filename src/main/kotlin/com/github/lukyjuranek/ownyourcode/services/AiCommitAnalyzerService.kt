@@ -12,7 +12,10 @@ import java.net.http.HttpResponse
 data class SuggestedCommit(
     val message: String,
     val isReady: Boolean = true,
-    val files: List<String>
+    val files: List<String>,
+    val title: String = " ",
+    val reasoning: String = " "
+
 )
 
 @Service(Service.Level.PROJECT)
@@ -42,14 +45,17 @@ class AiCommitAnalyzerService {
             CRITICAL: Identify incomplete changes.
             If a change looks like a partial refactor, a debug print, or unfinished logic, set "isReady" to false.
 
-            You MUST return a JSON object with a "suggestions" key containing an array of objects.
-            Each object in the array MUST have: "message" (string), "isReady" (boolean), and "files" (array of strings).
-
+            RULES:
+            1. You MUST return a JSON object with a "suggestions" key containing an array of objects.
+            2. Each object in the array MUST have: "message" (string), "isReady" (boolean), "files" (array of strings), "title" (string) and "reasoning" (string).
+            3. "title" has to follow the conventional commits format e.g feat: allow provided config object to extend other configs
+           
+            
             Example Format:
             {
               "suggestions": [
-                { "message": "Refactor auth logic", "isReady": true, "files": ["auth.py"] },
-                { "message": "Work in progress: incomplete API", "isReady": false, "files": ["api.py"] }
+                { "message": "Refactor auth logic", "isReady": true, "files": ["auth.py"], "title": "refactor(auth): consolidate login logic","reasoning": "Consolidates duplicated auth logic into a single reusable function." },
+                { "message": "Work in progress: incomplete API", "isReady": false, "files": ["api.py"], "title": "wip(api): incomplete endpoint", "reasoning": "API endpoint is missing error handling and returns null in all cases." }
               ]
             }
 
@@ -82,14 +88,14 @@ class AiCommitAnalyzerService {
         }
 
         val root = json.parseToJsonElement(response.body())
-        val content = root.asObject()["choices"]?.asArray()?.get(0)?.asObject()?.get("message")?.asObject()?.get("content")?.asString() 
+        val content = root.asObject()["choices"]?.asArray()?.get(0)?.asObject()?.get("message")?.asObject()?.get("content")?.asString()
             ?: throw Exception("Invalid response structure from OpenAI")
 
         val contentElement = json.parseToJsonElement(content)
 
         // Find the "suggestions" array or any array that contains objects
         val jsonArray = if (contentElement is JsonObject) {
-            contentElement["suggestions"] as? JsonArray 
+            contentElement["suggestions"] as? JsonArray
                 ?: contentElement.values.firstOrNull { it is JsonArray } as? JsonArray
         } else if (contentElement is JsonArray) {
             contentElement
