@@ -20,6 +20,7 @@
 
     <extensions defaultExtensionNs="com.intellij">
         <notificationGroup id="own-your-code" displayType="BALLOON" />
+        <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.CommitTabActivity" />
 
 
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" />

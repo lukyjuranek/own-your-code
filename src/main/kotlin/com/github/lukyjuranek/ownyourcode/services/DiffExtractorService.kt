@@ -16,5 +16,5 @@ class DiffExtractorService {
     }
 
     private val ContentRevision.content: String?
-        get() = try { this.content } catch (e: Exception) { null }
+        get() = try { this.getContent() } catch (e: Exception) { null }
 }

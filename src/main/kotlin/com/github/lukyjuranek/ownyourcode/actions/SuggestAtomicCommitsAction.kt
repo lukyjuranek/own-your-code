@@ -1,18 +1,22 @@
 package com.github.lukyjuranek.ownyourcode.actions
 
 import com.github.lukyjuranek.ownyourcode.services.AiCommitAnalyzerService
+import com.github.lukyjuranek.ownyourcode.services.AiSuggestionsManager
 import com.github.lukyjuranek.ownyourcode.services.DiffExtractorService
 import com.github.lukyjuranek.ownyourcode.services.SuggestedCommit
+import com.github.lukyjuranek.ownyourcode.ui.AiSuggestionsPanel
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
-import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.changes.ChangeListManager
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.content.ContentFactory
 
 class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
-
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val changeListManager = ChangeListManager.getInstance(project)
@@ -32,61 +36,31 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
 
         val diffExtractor = project.service<DiffExtractorService>()
         val aiAnalyzer = project.service<AiCommitAnalyzerService>()
+        val manager = project.service<AiSuggestionsManager>()
 
-        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Analyzing uncommitted changes...") {
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "Analyzing all local changes...") {
             override fun run(indicator: com.intellij.openapi.progress.ProgressIndicator) {
                 val diffs = changes.joinToString("\n---\n") { diffExtractor.extractDiff(it) }
                 val suggestions = aiAnalyzer.analyzeChanges(diffs)
+                ApplicationManager.getApplication().invokeLater {
+                    manager.updateSuggestions(suggestions, project)
+                    val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Commit")
+                        ?: ToolWindowManager.getInstance(project).getToolWindow("Changes")
 
-                // Now we need to update the UI (changelists)
-                // This must be done on the EDT (Event Dispatch Thread) or via InvokeLater
-                com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater {
-                    applySuggestions(project, suggestions, changeListManager)
+                    toolWindow?.let { tw ->
+                        val contentManager = tw.contentManager
+                        var content = contentManager.findContent("AI Suggestions")
+
+                        if (content == null) {
+                            val panel = AiSuggestionsPanel(project)
+                            content = ContentFactory.getInstance().createContent(panel, "AI Suggestions", false)
+                            contentManager.addContent(content)
+                        }
+                        contentManager.setSelectedContent(content)
+                        tw.show()
+                    }
                 }
             }
         })
-    }
-
-    private fun applySuggestions(project: Project, suggestions: List<SuggestedCommit>, changeListManager: ChangeListManager) {
-        val allChanges = changeListManager.allChanges
-        var readyCount = 0
-        var wipCount = 0
-
-        // Ensure a single WIP changelist exists for all incomplete changes
-        val wipListName = "Work In Progress (AI Identified)"
-        val wipList = if (suggestions.any { !it.isReady }) {
-            changeListManager.changeLists.find { it.name == wipListName }
-                ?: changeListManager.addChangeList(wipListName, "Changes identified by AI as incomplete or unfinished.")
-        } else null
-
-        for (suggestion in suggestions) {
-            val changesToMove = allChanges.filter { change -> 
-                val filePath = change.virtualFile?.path ?: ""
-                suggestion.files.any { suggestedFile -> filePath.endsWith(suggestedFile) }
-            }
-
-            if (changesToMove.isNotEmpty()) {
-                if (suggestion.isReady) {
-                    val newList = changeListManager.addChangeList(suggestion.message, "${suggestion.title}\n\n${suggestion.reasoning}")
-                    changeListManager.moveChangesTo(newList, *changesToMove.toTypedArray())
-                    readyCount += changesToMove.size
-                } else {
-                    changeListManager.moveChangesTo(wipList!!, *changesToMove.toTypedArray())
-                    wipCount += changesToMove.size
-                }
-            }
-        }
-
-        val message = buildString {
-            if (readyCount > 0) append("$readyCount changes organized into atomic commits. ")
-            if (wipCount > 0) append("$wipCount changes moved to WIP (incomplete).")
-        }.trim()
-
-        if (message.isNotEmpty()) {
-            com.intellij.notification.NotificationGroupManager.getInstance()
-                .getNotificationGroup("own-your-code")
-                .createNotification(message, com.intellij.notification.NotificationType.INFORMATION)
-                .notify(project)
-        }
     }
 }
