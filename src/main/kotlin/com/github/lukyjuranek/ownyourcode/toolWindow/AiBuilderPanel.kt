@@ -1,6 +1,7 @@
 package com.github.lukyjuranek.ownyourcode.toolWindow
 
 import com.github.lukyjuranek.ownyourcode.MyBundle
+import com.github.lukyjuranek.ownyourcode.services.PromptRepository
 import com.github.lukyjuranek.ownyourcode.services.OpenAiService
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
@@ -335,7 +336,9 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         composer.add(textScroll, BorderLayout.CENTER)
 
         val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onBuildClicked() }
+        val savedBtn = styledButton("View saved") { showSavedPromptsDialog() }
         val btnRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, JBUI.scale(4))).apply { isOpaque = false }
+        btnRow.add(savedBtn)
         btnRow.add(sendBtn)
         composer.add(btnRow, BorderLayout.SOUTH)
 
@@ -606,6 +609,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
         }
 
+        val saveBtn = styledButton("Save prompt") { showSaveDialog(generatedPrompt) }
+
         val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
 
         val actionRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
@@ -613,6 +618,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             alignmentX = LEFT_ALIGNMENT
         }
         actionRow.add(copyBtn)
+        actionRow.add(saveBtn)
         actionRow.add(startOverBtn)
         actionRow.add(copiedLabel)
         outer.add(actionRow)
@@ -815,6 +821,230 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     },
                 )
             }
+        }
+    }
+
+
+    // =====================================================================
+    //  VIEW SAVED PROMPTS DIALOG
+    // =====================================================================
+
+    private fun showSavedPromptsDialog() {
+        val repo = PromptRepository.getInstance(project)
+
+        var allRows = repo.findAll()
+
+        val searchField = JBTextField().apply {
+            emptyText.text = "Search in prompts…"
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(borderColor, JBUI.scale(8)),
+                JBUI.Borders.empty(4, 10, 4, 10),
+            )
+            background = inputBg
+            foreground = textColor
+            caretColor = textColor
+        }
+
+        val listPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+        }
+
+        fun formatDate(iso: String): String = try {
+            val inst = java.time.Instant.parse(iso)
+            val ldt  = java.time.LocalDateTime.ofInstant(inst, java.time.ZoneId.systemDefault())
+            java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy  HH:mm").format(ldt)
+        } catch (_: Exception) { iso }
+
+        fun rebuildList(filter: String) {
+            listPanel.removeAll()
+            val rows = if (filter.isBlank()) allRows
+                       else allRows.filter { it.prompt.contains(filter, ignoreCase = true) }
+
+            if (rows.isEmpty()) {
+                listPanel.add(JBLabel(if (filter.isBlank()) "No saved prompts yet." else "No results for \"$filter\".").apply {
+                    border = JBUI.Borders.empty(12, 4)
+                    foreground = subtleText
+                })
+            }
+
+            for (row in rows) {
+                val preview = row.prompt.lines().take(3).joinToString(" ").let {
+                    if (it.length > 200) it.take(200) + "…" else it
+                }
+
+                val card = JPanel().apply {
+                    layout = BorderLayout(JBUI.scale(8), JBUI.scale(4))
+                    isOpaque = true
+                    background = cardBg
+                    border = BorderFactory.createCompoundBorder(
+                        RoundedBorder(borderColor, JBUI.scale(10)),
+                        JBUI.Borders.empty(JBUI.scale(10)),
+                    )
+                    alignmentX = LEFT_ALIGNMENT
+                    maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+                }
+
+                val dateLabel = JBLabel(formatDate(row.createdAt)).apply {
+                    font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 2f)
+                    foreground = subtleText
+                }
+
+                val previewLabel = JBLabel("<html>${htmlEscape(preview)}</html>").apply {
+                    foreground = textColor
+                    font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
+                }
+
+                val hasCode = !row.generatedCode.isNullOrBlank()
+                val codeTag = JBLabel(if (hasCode) "+ code" else "").apply {
+                    font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D - 2f)
+                    foreground = claudeOrange
+                }
+
+                val textCol = JPanel().apply {
+                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                    isOpaque = false
+                    add(dateLabel)
+                    add(Box.createVerticalStrut(JBUI.scale(4)))
+                    add(previewLabel)
+                    if (hasCode) {
+                        add(Box.createVerticalStrut(JBUI.scale(2)))
+                        add(codeTag)
+                    }
+                }
+
+                val copyBtn = styledButton("Copy") { copyToClipboard(row.prompt) }
+                val deleteBtn = styledButton("Delete") {
+                    val confirm = JOptionPane.showConfirmDialog(
+                        this@AiBuilderPanel,
+                        "Delete this saved prompt?",
+                        "Confirm",
+                        JOptionPane.YES_NO_OPTION,
+                    )
+                    if (confirm == JOptionPane.YES_OPTION) {
+                        repo.deleteById(row.id)
+                        allRows = repo.findAll()
+                        rebuildList(searchField.text.trim())
+                    }
+                }
+
+                val btnCol = JPanel().apply {
+                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                    isOpaque = false
+                    add(copyBtn)
+                    add(Box.createVerticalStrut(JBUI.scale(4)))
+                    add(deleteBtn)
+                }
+
+                card.add(textCol, BorderLayout.CENTER)
+                card.add(btnCol, BorderLayout.EAST)
+
+                val wrapper = JPanel(BorderLayout()).apply {
+                    isOpaque = false
+                    border = JBUI.Borders.empty(0, 0, JBUI.scale(8), 0)
+                    add(card, BorderLayout.CENTER)
+                    alignmentX = LEFT_ALIGNMENT
+                    maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+                }
+                listPanel.add(wrapper)
+            }
+            listPanel.revalidate()
+            listPanel.repaint()
+        }
+
+        rebuildList("")
+
+        searchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent?) = rebuildList(searchField.text.trim())
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent?) = rebuildList(searchField.text.trim())
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent?) = rebuildList(searchField.text.trim())
+        })
+
+        val scroll = JBScrollPane(listPanel).apply {
+            border = JBUI.Borders.empty()
+            verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            preferredSize = Dimension(JBUI.scale(520), JBUI.scale(420))
+        }
+
+        val content = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
+            border = JBUI.Borders.empty(12)
+            add(searchField, BorderLayout.NORTH)
+            add(scroll, BorderLayout.CENTER)
+        }
+
+        JOptionPane.showMessageDialog(
+            this,
+            content,
+            "Saved prompts",
+            JOptionPane.PLAIN_MESSAGE,
+        )
+    }
+
+    // =====================================================================
+    //  SAVE TO SQLITE
+    // =====================================================================
+
+    /**
+     * Opens a small dialog that lets the user optionally paste the generated
+     * code before saving the prompt to SQLite via [PromptRepository].
+     */
+    private fun showSaveDialog(prompt: String) {
+        val codeArea = JBTextArea(8, 40).apply {
+            lineWrap = true
+            wrapStyleWord = true
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(borderColor, JBUI.scale(8)),
+                JBUI.Borders.empty(8, 10, 8, 10),
+            )
+            background = inputBg
+            foreground = textColor
+            caretColor = textColor
+            emptyText.text = "Paste the code generated by the AI (optional)"
+        }
+
+        val dialogPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = JBUI.Borders.empty(12)
+            add(JBLabel("<html><b>Generated code</b> (optional — leave blank if you don't have it yet)</html>").apply {
+                alignmentX = LEFT_ALIGNMENT
+                border = JBUI.Borders.empty(0, 0, 8, 0)
+            })
+            add(JBScrollPane(codeArea).apply {
+                alignmentX = LEFT_ALIGNMENT
+                verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+            })
+        }
+
+        val result = JOptionPane.showConfirmDialog(
+            this,
+            dialogPanel,
+            "Save prompt",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.PLAIN_MESSAGE,
+        )
+
+        if (result != JOptionPane.OK_OPTION) return
+
+        val code = codeArea.text.trim().ifBlank { null }
+        val repo  = PromptRepository.getInstance(project)
+        val id    = repo.save(prompt = prompt, generatedCode = code)
+
+        if (id >= 0) {
+            JOptionPane.showMessageDialog(
+                this,
+                "Prompt saved (id = $id).",
+                "Saved",
+                JOptionPane.INFORMATION_MESSAGE,
+            )
+        } else {
+            JOptionPane.showMessageDialog(
+                this,
+                "Could not save the prompt. Check the IDE log for details.",
+                "Save failed",
+                JOptionPane.ERROR_MESSAGE,
+            )
         }
     }
 
