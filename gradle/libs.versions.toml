@@ -1,5 +1,6 @@
 [versions]
 # libraries
+json = "20250107"
 junit = "4.13.2"
 opentest4j = "1.3.0"
 
@@ -12,6 +13,7 @@ qodana = "2025.3.2"
 kotlinx-serialization = "1.8.0"
 
 [libraries]
+json = { group = "org.json", name = "json", version.ref = "json" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 opentest4j = { group = "org.opentest4j", name = "opentest4j", version.ref = "opentest4j" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "kotlinx-serialization" }

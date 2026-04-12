@@ -19,11 +19,35 @@
     </actions>
 
     <extensions defaultExtensionNs="com.intellij">
+        <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService" />
+        <applicationService serviceImplementation="com.github.lukyjuranek.ownyourcode.settings.OpenAiSettings" />
+        <applicationConfigurable
+            parentId="tools"
+            instance="com.github.lukyjuranek.ownyourcode.settings.OpenAiConfigurable"
+            id="ownyourcode.openai"
+            key="settings.openai.displayName"
+            bundle="messages.MyBundle" />
+
         <notificationGroup id="own-your-code" displayType="BALLOON" />
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.CommitTabActivity" />
-
-
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" />
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" icon="/icons/owl.svg"/>
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.KnowYourCodeFactory" id="KnowYourCode" anchor="right" />
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.AiBuilderFactory" id="Own your prompt" anchor="right" icon="/icons/duck.svg" />
+        <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.SavedPromptsFactory"
+            id="Saved Prompts"
+            anchor="right"
+            icon="/icons/crow.svg"/>
         <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.MyProjectActivity" />
+        <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.PromptRepository"/>
     </extensions>
+
+    <actions>
+        <action id="com.github.lukyjuranek.ownyourcode.actions.SendToAiBuilderAction"
+                class="com.github.lukyjuranek.ownyourcode.actions.SendToAiBuilderAction"
+                text="Send to Build with AI"
+                description="Send the selected code to the Build with AI panel">
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+    </actions>
 </idea-plugin>
