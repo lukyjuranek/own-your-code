@@ -5,8 +5,18 @@
     <vendor>lukyjuranek</vendor>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.vcs</depends>
 
     <resource-bundle>messages.MyBundle</resource-bundle>
+
+    <actions>
+        <action id="com.github.lukyjuranek.ownyourcode.actions.SuggestAtomicCommitsAction"
+                class="com.github.lukyjuranek.ownyourcode.actions.SuggestAtomicCommitsAction"
+                text="Suggest Atomic Commits"
+                description="Use AI to suggest atomic commits from uncommitted changes">
+            <add-to-group group-id="Vcs.Operations.Popup" anchor="last" />
+        </action>
+    </actions>
 
     <extensions defaultExtensionNs="com.intellij">
         <projectService serviceImplementation="com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService" />
@@ -17,6 +27,9 @@
             id="ownyourcode.openai"
             key="settings.openai.displayName"
             bundle="messages.MyBundle" />
+
+        <notificationGroup id="own-your-code" displayType="BALLOON" />
+        <postStartupActivity implementation="com.github.lukyjuranek.ownyourcode.startup.CommitTabActivity" />
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" />
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.OwnYourCodeFactory" id="OwnYourCode" anchor="right" icon="/icons/owl.svg"/>
         <toolWindow factoryClass="com.github.lukyjuranek.ownyourcode.toolWindow.KnowYourCodeFactory" id="KnowYourCode" anchor="right" />
