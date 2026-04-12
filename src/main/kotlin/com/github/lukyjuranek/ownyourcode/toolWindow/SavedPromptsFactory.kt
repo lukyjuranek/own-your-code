@@ -37,7 +37,15 @@ import javax.swing.ScrollPaneConstants
 import javax.swing.border.AbstractBorder
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
-
+import com.github.lukyjuranek.ownyourcode.services.OpenAiService
+import com.intellij.openapi.application.ApplicationManager
+import java.io.File
+import javax.swing.JCheckBox
+import javax.swing.JDialog
+import javax.swing.JFrame
+import javax.swing.JLabel
+import javax.swing.SwingConstants
+import java.awt.GridLayout
 /**
  * Tool window that shows all saved prompts as large cards.
  * Each card has:
@@ -361,11 +369,34 @@ class SavedPromptsFactory : ToolWindowFactory {
             rebuild(searchField.text.trim())
         }
 
-        val topBar = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
-            isOpaque = false
-            add(searchField, BorderLayout.CENTER)
-            add(refreshBtn, BorderLayout.EAST)
+        val generateReadmeBtn = styledButton("Generate README", primary = true) {
+            showGenerateReadmeDialog(project, repo)
         }
+
+        val topBar = JPanel().apply {
+    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+    isOpaque = false
+    alignmentX = Component.LEFT_ALIGNMENT
+    maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
+
+    searchField.alignmentX = Component.LEFT_ALIGNMENT
+    searchField.maximumSize = Dimension(Int.MAX_VALUE, searchField.preferredSize.height)
+    add(searchField)
+    add(Box.createVerticalStrut(JBUI.scale(8)))
+
+    generateReadmeBtn.maximumSize = Dimension(Int.MAX_VALUE, generateReadmeBtn.preferredSize.height)
+    refreshBtn.maximumSize = Dimension(Int.MAX_VALUE, refreshBtn.preferredSize.height)
+
+    val btnGroup = JPanel(GridLayout(1, 2, JBUI.scale(6), 0)).apply {
+        isOpaque = false
+        alignmentX = Component.LEFT_ALIGNMENT
+        maximumSize = Dimension(Int.MAX_VALUE, generateReadmeBtn.preferredSize.height)
+        add(generateReadmeBtn)
+        add(refreshBtn)
+    }
+
+    add(btnGroup)
+}
 
         val root = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
             isOpaque = true
@@ -388,4 +419,188 @@ class SavedPromptsFactory : ToolWindowFactory {
     }
 
     override fun shouldBeAvailable(project: Project) = true
+
+    // ================================================================
+    //  Generate README dialog
+    // ================================================================
+
+    private fun showGenerateReadmeDialog(project: Project, repo: PromptRepository) {
+        val allRows = repo.findAll()
+        if (allRows.isEmpty()) {
+            JOptionPane.showMessageDialog(null, "No saved prompts to use as context.", "No prompts", JOptionPane.INFORMATION_MESSAGE)
+            return
+        }
+        val openAi = OpenAiService()
+
+        // Checkboxes
+        val checkboxes = allRows.map { row ->
+            val preview = row.prompt.lines().first().take(70).let {
+                if (row.prompt.lines().first().length > 70) "$it…" else it
+            }
+            JCheckBox("#${row.id} — $preview", true)
+        }
+
+        val checklistPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            isOpaque = false
+            for (cb in checkboxes) {
+                cb.isOpaque = false
+                cb.alignmentX = Component.LEFT_ALIGNMENT
+                add(cb)
+                add(Box.createVerticalStrut(JBUI.scale(2)))
+            }
+        }
+
+        val selectAllBtn   = JButton("Select all").apply   { addActionListener { checkboxes.forEach { it.isSelected = true  } } }
+        val deselectAllBtn = JButton("Deselect all").apply { addActionListener { checkboxes.forEach { it.isSelected = false } } }
+
+        val selectionBtnRow = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.X_AXIS)
+            isOpaque = false
+            alignmentX = Component.LEFT_ALIGNMENT
+            add(selectAllBtn)
+            add(Box.createHorizontalStrut(JBUI.scale(8)))
+            add(deselectAllBtn)
+        }
+
+        val checklistScroll = JBScrollPane(checklistPanel).apply {
+            border = BorderFactory.createCompoundBorder(
+                RoundedBorder(JBColor(Color(0xC0, 0xC0, 0xC0), Color(0x3C, 0x3C, 0x3C)), JBUI.scale(8)),
+                JBUI.Borders.empty(8),
+            )
+            preferredSize = Dimension(JBUI.scale(520), JBUI.scale(180))
+            verticalScrollBarPolicy   = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+        }
+
+        // README.md detection
+        val readmeFile  = project.basePath?.let { File("$it/README.md") }
+        val readmeExists = readmeFile?.exists() == true
+        val useReadmeCb = JCheckBox(
+            if (readmeExists) "Use existing README.md as base (found at project root)"
+            else              "No README.md found at project root — will generate from scratch",
+            readmeExists,
+        ).apply {
+            isOpaque  = false
+            isEnabled = readmeExists
+            alignmentX = Component.LEFT_ALIGNMENT
+        }
+
+        val selectionPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = JBUI.Borders.empty(4)
+            add(JLabel("Select prompts to include as context:").apply {
+                font = UIUtil.getLabelFont().deriveFont(Font.BOLD)
+                alignmentX = Component.LEFT_ALIGNMENT
+                border = JBUI.Borders.empty(0, 0, 6, 0)
+            })
+            add(selectionBtnRow)
+            add(Box.createVerticalStrut(JBUI.scale(6)))
+            add(checklistScroll)
+            add(Box.createVerticalStrut(JBUI.scale(12)))
+            add(JLabel("README options:").apply {
+                font = UIUtil.getLabelFont().deriveFont(Font.BOLD)
+                alignmentX = Component.LEFT_ALIGNMENT
+                border = JBUI.Borders.empty(0, 0, 4, 0)
+            })
+            add(useReadmeCb)
+        }
+
+        val confirm = JOptionPane.showConfirmDialog(
+            null, selectionPanel, "Generate README / Context document",
+            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
+        )
+        if (confirm != JOptionPane.OK_OPTION) return
+
+        val selectedRows = allRows.filterIndexed { i, _ -> checkboxes[i].isSelected }
+        if (selectedRows.isEmpty()) {
+            JOptionPane.showMessageDialog(null, "No prompts selected.", "Nothing to do", JOptionPane.WARNING_MESSAGE)
+            return
+        }
+
+        val existingReadme = if (useReadmeCb.isSelected && readmeExists) readmeFile!!.readText() else null
+
+        // Loading indicator
+        val loadingDialog = JDialog(null as JFrame?, "Generating…", false).apply {
+            val lbl = JLabel("Calling API, please wait…", SwingConstants.CENTER)
+            lbl.border = JBUI.Borders.empty(24)
+            add(lbl)
+            pack()
+            setLocationRelativeTo(null)
+            isVisible = true
+        }
+
+        // Build messages
+        val promptsBlock = selectedRows.joinToString("\n\n---\n\n") { "Prompt #${it.id}:\n${it.prompt.trim()}" }
+
+        val systemPrompt = "You are a technical writer. Given a list of development prompts that describe " +
+            "features, fixes, and decisions made in a software project, generate a clear and " +
+            "well-structured README.md (in Markdown) that documents the project. " +
+            "Include: project overview, key features, technical decisions and constraints, " +
+            "any relevant setup or usage notes you can infer. " +
+            "Write only the Markdown content. No preamble, no explanation outside the document."
+
+        val userMessage = if (existingReadme != null) {
+            "Here is the existing README.md to use as a base. Expand and improve it using " +
+            "the new context below. Keep what is already correct, complete missing sections, " +
+            "and add new information from the prompts.\n\n" +
+            "--- EXISTING README ---\n$existingReadme\n\n" +
+            "--- NEW CONTEXT PROMPTS ---\n$promptsBlock"
+        } else {
+            "Generate a README.md for this project based on the following development prompts:\n\n$promptsBlock"
+        }
+
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = openAi.complete(systemPrompt, userMessage)
+            ApplicationManager.getApplication().invokeLater {
+                loadingDialog.dispose()
+                result.fold(
+                    onSuccess  = { showReadmeResultDialog(it) },
+                    onFailure  = { ex ->
+                        JOptionPane.showMessageDialog(null, "API call failed: ${ex.message}", "Error", JOptionPane.ERROR_MESSAGE)
+                    },
+                )
+            }
+        }
+    }
+
+    private fun showReadmeResultDialog(markdown: String) {
+        val textArea = JTextArea(markdown).apply {
+            lineWrap        = true
+            wrapStyleWord   = true
+            isEditable      = true
+            font            = java.awt.Font("Monospaced", Font.PLAIN, UIUtil.getLabelFont().size)
+            border          = JBUI.Borders.empty(8)
+        }
+        val scroll = JBScrollPane(textArea).apply {
+            preferredSize             = Dimension(JBUI.scale(680), JBUI.scale(500))
+            verticalScrollBarPolicy   = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED
+        }
+        val copyBtn = styledButton("Copy to clipboard", primary = true) {
+            java.awt.Toolkit.getDefaultToolkit().systemClipboard
+                .setContents(StringSelection(textArea.text), null)
+        }
+        val bottomBar = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.X_AXIS)
+            border = JBUI.Borders.empty(8, 0, 0, 0)
+            isOpaque = false
+            add(JLabel("You can edit the text before copying.").apply {
+                foreground = JBColor(Color(0x80, 0x80, 0x80), Color(0x70, 0x70, 0x70))
+                font = UIUtil.getLabelFont().deriveFont(Font.ITALIC, UIUtil.getLabelFont().size2D - 1f)
+            })
+            add(Box.createHorizontalGlue())
+            add(copyBtn)
+        }
+        val panel = JPanel(BorderLayout(0, JBUI.scale(6))).apply {
+            border = JBUI.Borders.empty(8)
+            add(JLabel("Generated README.md").apply {
+                font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D + 1f)
+                border = JBUI.Borders.empty(0, 0, 4, 0)
+            }, BorderLayout.NORTH)
+            add(scroll, BorderLayout.CENTER)
+            add(bottomBar, BorderLayout.SOUTH)
+        }
+        JOptionPane.showMessageDialog(null, panel, "README / Context document", JOptionPane.PLAIN_MESSAGE)
+    }
 }

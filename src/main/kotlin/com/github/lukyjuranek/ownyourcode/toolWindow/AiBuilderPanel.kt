@@ -15,6 +15,7 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
 import com.intellij.openapi.util.IconLoader
+import com.intellij.util.IconUtil
 import java.awt.*
 import java.awt.datatransfer.StringSelection
 import java.awt.geom.RoundRectangle2D
@@ -25,8 +26,8 @@ import javax.swing.border.AbstractBorder
  * The main "Build with AI" wizard panel — prompt generator only.
  *
  * State machine:
- *   IDLE -> GENERATING_QUESTIONS -> ANSWERING -> CHECKING_FOLLOWUP -> (ANSWERING or GENERATING_PROMPT) -> PROMPT_SENT
- *         \-> ERROR (from any generating state)
+ * IDLE -> GENERATING_QUESTIONS -> ANSWERING -> CHECKING_FOLLOWUP -> (ANSWERING or GENERATING_PROMPT) -> PROMPT_SENT
+ * \-> ERROR (from any generating state)
  */
 class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
@@ -107,7 +108,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
     // VS Code / Cursor-style multi-line composer at the bottom
     private val intentField = JBTextArea().apply {
-        rows = 4
+        rows = 5 // Increased from 4 to 5
         lineWrap = true
         wrapStyleWord = true
         font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
@@ -171,12 +172,21 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         unregister(project)
     }
 
-    private fun styledButton(text: String, primary: Boolean = false, action: () -> Unit): JButton {
-        val radius = JBUI.scale(18)
+    private fun styledButton(
+        text: String, 
+        primary: Boolean = false, 
+        radius: Int = 18, 
+        vPad: Int = 6, 
+        hPad: Int = 16, 
+        customBorderColor: Color? = null,
+        action: () -> Unit
+    ): JButton {
+        val scaledRadius = JBUI.scale(radius)
         val btnBg = if (primary) claudeOrange
                     else JBColor(Color(0xDE, 0xDE, 0xDE), Color(0x2E, 0x2E, 0x2E))
         val btnFg = if (primary) Color.WHITE else textColor
-        val btnBorderColor = if (primary) claudeOrange else borderColor
+        
+        val finalBorderColor = customBorderColor ?: if (primary) claudeOrange else borderColor
 
         return object : JButton(text) {
             init {
@@ -187,8 +197,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
                 cursor = Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)
                 border = BorderFactory.createCompoundBorder(
-                    RoundedBorder(btnBorderColor, radius),
-                    JBUI.Borders.empty(6, 16, 6, 16),
+                    RoundedBorder(finalBorderColor, scaledRadius),
+                    JBUI.Borders.empty(vPad, hPad, vPad, hPad),
                 )
                 addActionListener { action() }
             }
@@ -202,7 +212,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     when { model.isPressed -> btnBg.darker(); model.isRollover -> btnBg.brighter(); else -> btnBg }
                 }
                 g2.color = bg
-                g2.fill(RoundRectangle2D.Double(1.0, 1.0, (width - 2).toDouble(), (height - 2).toDouble(), radius.toDouble(), radius.toDouble()))
+                g2.fill(RoundRectangle2D.Double(1.0, 1.0, (width - 2).toDouble(), (height - 2).toDouble(), scaledRadius.toDouble(), scaledRadius.toDouble()))
                 g2.dispose()
                 super.paintComponent(g)
             }
@@ -310,7 +320,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         val centerArea = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             isOpaque = false
-            add(Box.createVerticalGlue())
+            add(Box.createVerticalStrut(JBUI.scale(40))) // Replaced glue with a fixed strut
             add(JBLabel("<html><center>Describe what you want to build<br>and we'll ask a few questions<br>to generate a prompt for you.</center></html>").apply {
                 foreground = subtleText
                 font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D + 0.5f)
@@ -336,8 +346,8 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
         }
         composer.add(textScroll, BorderLayout.CENTER)
 
-        val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true) { onBuildClicked() }
-        val savedBtn = styledButton("View saved") { showSavedPromptsDialog() }
+        val sendBtn = styledButton(MyBundle.message("aiBuilder.buildButton"), primary = true, radius = 14, vPad = 5, hPad = 14) { onBuildClicked() }
+        val savedBtn = styledButton("View saved", radius = 14, vPad = 5, hPad = 14) { showSavedPromptsDialog() }
         val btnRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, JBUI.scale(4))).apply { isOpaque = false }
         btnRow.add(savedBtn)
         btnRow.add(sendBtn)
@@ -608,8 +618,11 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
         }
 
-        val crowIcon = IconLoader.getIcon("/icons/crow.svg", AiBuilderPanel::class.java)
-        val saveBtn = styledButton("Save prompt") { showSaveDialog(generatedPrompt) }.apply {
+        val baseCrowIcon = IconLoader.getIcon("/icons/crow.svg", AiBuilderPanel::class.java)
+        val crowIcon = IconUtil.scale(baseCrowIcon, this@AiBuilderPanel, 1.25f)
+        val saveBtnGreenBorder = JBColor(Color(0x81, 0xC9, 0x95), Color(0x3A, 0x6E, 0x4A))
+
+        val saveBtn = styledButton("Save prompt", customBorderColor = saveBtnGreenBorder) { showSaveDialog(generatedPrompt) }.apply {
             icon = crowIcon
             iconTextGap = JBUI.scale(6)
         }
