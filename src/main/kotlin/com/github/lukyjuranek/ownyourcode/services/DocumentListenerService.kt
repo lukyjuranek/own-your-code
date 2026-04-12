@@ -69,8 +69,11 @@ class DocumentListenerService(private val project: Project) : Disposable {
     }
 
     /**
-     * Expands the changed character range to full lines, then widens with [PythonishContextExpander]
-     * (indent + blank lines; Python-oriented, no brace matching), and records that block.
+     * Expands the changed character range to full lines, then widens with [PythonishContextExpander],
+     * splits the expanded span into Python units ([PythonishFunctionSectionSplitter]), and records **one
+     * block per segment** (each gets its own quiz). Chunks that contain the actual edit get
+     * [CodeSectionEvent.editedStartLine]/[CodeSectionEvent.editedEndLine] as that intersection; other
+     * chunks use the full chunk range so the title does not show a separate “edited” span.
      */
     private fun flushRange(virtualFile: VirtualFile, doc: com.intellij.openapi.editor.Document, start: Int, end: Int) {
         if (!ProjectFileIndex.getInstance(project).isInContent(virtualFile)) return
@@ -84,20 +87,39 @@ class DocumentListenerService(private val project: Project) : Disposable {
         val endLine0 = doc.getLineNumber(anchorEnd)
 
         val (ctxTop0, ctxBottom0) = PythonishContextExpander.expand(doc, startLine0, endLine0)
-        val lineStart = doc.getLineStartOffset(ctxTop0)
-        val lineEnd = doc.getLineEndOffset(ctxBottom0)
-
-        var text = doc.getText(TextRange.create(lineStart, lineEnd))
-        if (text.isEmpty()) return
-
-        if (text.length > MAX_SNIPPET_CHARS) {
-            text = text.take(MAX_SNIPPET_CHARS) + "\n…"
+        val lineRanges = PythonishFunctionSectionSplitter.split(doc, ctxTop0, ctxBottom0).ifEmpty {
+            listOf(ctxTop0 to ctxBottom0)
         }
-
-        val startLine1 = ctxTop0 + 1
-        val endLine1 = ctxBottom0 + 1
-        val section = CodeSectionEvent(virtualFile.path, startLine1, endLine1, text)
-        project.service<CodeSectionTrackerService>().record(section)
+        val editStart1 = startLine0 + 1
+        val editEnd1 = endLine0 + 1
+        val sections = lineRanges.mapNotNull { (t0, b0) ->
+            val startOffset = doc.getLineStartOffset(t0)
+            val endOffset = doc.getLineEndOffset(b0)
+            var chunk = doc.getText(TextRange.create(startOffset, endOffset))
+            if (chunk.isEmpty()) return@mapNotNull null
+            if (chunk.length > MAX_SNIPPET_CHARS) {
+                chunk = chunk.take(MAX_SNIPPET_CHARS) + "\n…"
+            }
+            val chunkStart1 = t0 + 1
+            val chunkEnd1 = b0 + 1
+            val overlapStart1 = maxOf(chunkStart1, editStart1)
+            val overlapEnd1 = minOf(chunkEnd1, editEnd1)
+            val (editedStart1, editedEnd1) = if (overlapStart1 <= overlapEnd1) {
+                overlapStart1 to overlapEnd1
+            } else {
+                chunkStart1 to chunkEnd1
+            }
+            CodeSectionEvent(
+                virtualFile.path,
+                chunkStart1,
+                chunkEnd1,
+                chunk,
+                editedStartLine = editedStart1,
+                editedEndLine = editedEnd1,
+            )
+        }
+        if (sections.isEmpty()) return
+        project.service<CodeSectionTrackerService>().recordSplitGroup(sections)
     }
 
     override fun dispose() {

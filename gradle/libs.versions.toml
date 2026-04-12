@@ -1,5 +1,6 @@
 [versions]
 # libraries
+json = "20250107"
 junit = "4.13.2"
 opentest4j = "1.3.0"
 
@@ -11,6 +12,7 @@ kover = "0.9.7"
 qodana = "2025.3.2"
 
 [libraries]
+json = { group = "org.json", name = "json", version.ref = "json" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 opentest4j = { group = "org.opentest4j", name = "opentest4j", version.ref = "opentest4j" }
 
