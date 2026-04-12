@@ -356,31 +356,6 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             }
 
-            val buttonRow =
-                object : JPanel(BorderLayout()) {
-                    override fun getMaximumSize(): Dimension {
-                        val pref = preferredSize
-                        return Dimension(Int.MAX_VALUE, pref.height)
-                    }
-                }.apply {
-                    border = JBUI.Borders.empty(4, 8, 0, 8)
-                    alignmentX = Component.LEFT_ALIGNMENT
-                    alignmentY = Component.TOP_ALIGNMENT
-                    add(
-                        JPanel(BorderLayout()).apply {
-                            isOpaque = false
-                            alignmentY = Component.TOP_ALIGNMENT
-                            add(
-                                JButton(MyBundle.message("hideSnippet")).apply {
-                                    addActionListener { tracker.removeAt(blockIndex) }
-                                },
-                                BorderLayout.NORTH,
-                            )
-                        },
-                        BorderLayout.EAST,
-                    )
-                }
-
             return JPanel().apply {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
                 alignmentX = Component.LEFT_ALIGNMENT
@@ -388,7 +363,6 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 border = JBUI.Borders.empty(0, 0, JBUI.scale(4), 0)
                 add(titleRow.apply { alignmentY = Component.TOP_ALIGNMENT })
                 add(contentRow)
-                add(buttonRow.apply { alignmentY = Component.TOP_ALIGNMENT })
                 maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             }
         }
