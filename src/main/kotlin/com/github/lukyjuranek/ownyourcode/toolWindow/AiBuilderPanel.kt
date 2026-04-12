@@ -14,6 +14,7 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
+import com.intellij.openapi.util.IconLoader
 import java.awt.*
 import java.awt.datatransfer.StringSelection
 import java.awt.geom.RoundRectangle2D
@@ -374,7 +375,6 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     JBUI.Borders.empty(JBUI.scale(12)),
                 )
                 alignmentX = LEFT_ALIGNMENT
-                maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
             }
 
             val typeHint = if (q.multiSelect) " (select all that apply)" else ""
@@ -509,7 +509,6 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                 JBUI.Borders.empty(JBUI.scale(12)),
             )
             alignmentX = LEFT_ALIGNMENT
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
         }
         extraCard.add(JBLabel("<html><b>${MyBundle.message("aiBuilder.anythingElse")}</b></html>").apply {
             foreground = textColor
@@ -579,7 +578,7 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             background = cardBg
             foreground = textColor
             border = BorderFactory.createCompoundBorder(
-                RoundedBorder(borderColor, JBUI.scale(12)),
+                RoundedBorder(borderColor, JBUI.scale(12), 2),
                 JBUI.Borders.empty(14, 14, 14, 14),
             )
             putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
@@ -609,19 +608,34 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             Timer(2000) { copiedLabel.text = "" }.apply { isRepeats = false; start() }
         }
 
-        val saveBtn = styledButton("Save prompt") { showSaveDialog(generatedPrompt) }
+        val crowIcon = IconLoader.getIcon("/icons/crow.svg", AiBuilderPanel::class.java)
+        val saveBtn = styledButton("Save prompt") { showSaveDialog(generatedPrompt) }.apply {
+            icon = crowIcon
+            iconTextGap = JBUI.scale(6)
+        }
 
         val startOverBtn = styledButton(MyBundle.message("aiBuilder.startOver")) { resetToIdle() }
 
-        val actionRow = JPanel(FlowLayout(FlowLayout.LEFT, JBUI.scale(8), 0)).apply {
+        // Top row: full-width copy button
+        val copyRow = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
             isOpaque = false
             alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(40))
+            add(copyBtn, BorderLayout.CENTER)
+            add(copiedLabel, BorderLayout.EAST)
         }
-        actionRow.add(copyBtn)
-        actionRow.add(saveBtn)
-        actionRow.add(startOverBtn)
-        actionRow.add(copiedLabel)
-        outer.add(actionRow)
+        outer.add(copyRow)
+        outer.add(Box.createVerticalStrut(JBUI.scale(8)))
+
+        // Bottom row: Save prompt + Start over, equal width side by side
+        val bottomRow = JPanel(java.awt.GridLayout(1, 2, JBUI.scale(8), 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(40))
+            add(saveBtn)
+            add(startOverBtn)
+        }
+        outer.add(bottomRow)
         outer.add(Box.createVerticalGlue())
 
         return JBScrollPane(outer).apply {
@@ -834,11 +848,16 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
         var allRows = repo.findAll()
 
+        // Palette matching SavedPromptsFactory
+        val greenBorder  = JBColor(Color(0x81, 0xC9, 0x95), Color(0x3A, 0x6E, 0x4A))
+        val cardBgCode   = JBColor(Color(0xE6, 0xF4, 0xEA), Color(0x1E, 0x2D, 0x22))
+        val greenBadgeBg = JBColor(Color(0x2E, 0x7D, 0x42), Color(0x3A, 0xA8, 0x58))
+
         val searchField = JBTextField().apply {
-            emptyText.text = "Search in prompts…"
+            emptyText.text = "Search in prompts\u2026"
             border = BorderFactory.createCompoundBorder(
                 RoundedBorder(borderColor, JBUI.scale(8)),
-                JBUI.Borders.empty(4, 10, 4, 10),
+                JBUI.Borders.empty(5, 10, 5, 10),
             )
             background = inputBg
             foreground = textColor
@@ -856,79 +875,141 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
             java.time.format.DateTimeFormatter.ofPattern("dd MMM yyyy  HH:mm").format(ldt)
         } catch (_: Exception) { iso }
 
+        /** Sub-card for PROMPT or CODE / CONTEXT — matches SavedPromptsFactory style */
+        fun subCard(title: String, content: String, accentColor: Color): JPanel {
+            val area = JTextArea(content).apply {
+                lineWrap = true
+                wrapStyleWord = true
+                isEditable = false
+                isOpaque = false
+                foreground = textColor
+                font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 0.5f)
+                border = JBUI.Borders.empty(6, 8, 6, 8)
+            }
+            val scroll = JBScrollPane(area).apply {
+                border = JBUI.Borders.empty()
+                isOpaque = false
+                viewport.isOpaque = false
+                verticalScrollBarPolicy   = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
+                preferredSize = Dimension(0, JBUI.scale(120))
+            }
+            val titleLabel = JBLabel(title).apply {
+                font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D - 1f)
+                foreground = accentColor
+                border = JBUI.Borders.empty(0, 0, 4, 0)
+            }
+            return JPanel(BorderLayout()).apply {
+                isOpaque = true
+                background = inputBg
+                border = BorderFactory.createCompoundBorder(
+                    RoundedBorder(borderColor, JBUI.scale(8)),
+                    JBUI.Borders.empty(JBUI.scale(8)),
+                )
+                add(titleLabel, BorderLayout.NORTH)
+                add(scroll, BorderLayout.CENTER)
+            }
+        }
+
         fun rebuildList(filter: String) {
             listPanel.removeAll()
             val rows = if (filter.isBlank()) allRows
-                       else allRows.filter { it.prompt.contains(filter, ignoreCase = true) }
+                       else allRows.filter {
+                           it.prompt.contains(filter, ignoreCase = true) ||
+                           it.generatedCode?.contains(filter, ignoreCase = true) == true
+                       }
 
             if (rows.isEmpty()) {
                 listPanel.add(JBLabel(if (filter.isBlank()) "No saved prompts yet." else "No results for \"$filter\".").apply {
-                    border = JBUI.Borders.empty(12, 4)
+                    border = JBUI.Borders.empty(16, 4)
                     foreground = subtleText
+                    alignmentX = LEFT_ALIGNMENT
                 })
             }
 
             for (row in rows) {
-                val preview = row.prompt.lines().take(3).joinToString(" ").let {
-                    if (it.length > 200) it.take(200) + "…" else it
-                }
-
                 val hasCode = !row.generatedCode.isNullOrBlank()
+                val outerBg  = if (hasCode) cardBgCode else cardBg
+                val outerBdr = if (hasCode) greenBorder else borderColor
 
-                // Cards with code → subtle green tint; without → default card background
-                val cardBgColor = if (hasCode)
-                    JBColor(Color(0xE6, 0xF4, 0xEA), Color(0x1E, 0x2D, 0x22))
-                else cardBg
-                val cardBorderColor = if (hasCode)
-                    JBColor(Color(0x81, 0xC9, 0x95), Color(0x3A, 0x6E, 0x4A))
-                else borderColor
-
+                // ── Outer card ────────────────────────────────────────────
                 val card = JPanel().apply {
-                    layout = BorderLayout(JBUI.scale(8), JBUI.scale(4))
+                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
                     isOpaque = true
-                    background = cardBgColor
+                    background = outerBg
                     border = BorderFactory.createCompoundBorder(
-                        RoundedBorder(cardBorderColor, JBUI.scale(10)),
-                        JBUI.Borders.empty(JBUI.scale(10)),
+                        RoundedBorder(outerBdr, JBUI.scale(12), 2),
+                        JBUI.Borders.empty(JBUI.scale(12)),
                     )
-                    alignmentX = LEFT_ALIGNMENT
+                    alignmentX = Component.LEFT_ALIGNMENT
                     maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
                 }
 
+                // ── Header row: #id · date · badge ────────────────────────
+                val idLabel = JBLabel("#${row.id}").apply {
+                    font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D + 2f)
+                    foreground = claudeOrange
+                }
                 val dateLabel = JBLabel(formatDate(row.createdAt)).apply {
-                    font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 2f)
+                    font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D - 1f)
                     foreground = subtleText
                 }
-
-                val previewLabel = JBLabel("<html>${htmlEscape(preview)}</html>").apply {
-                    foreground = textColor
-                    font = UIUtil.getLabelFont().deriveFont(Font.PLAIN, UIUtil.getLabelFont().size2D)
-                }
-
-                val codeBadgeBg = JBColor(Color(0x2E, 0x7D, 0x42), Color(0x3A, 0xA8, 0x58))
-                val codeBadge = JBLabel(if (hasCode) "  + code  " else "  no code  ").apply {
+                val badge = JBLabel(if (hasCode) "  + code  " else "  no code  ").apply {
                     font = UIUtil.getLabelFont().deriveFont(Font.BOLD, UIUtil.getLabelFont().size2D - 2f)
                     foreground = if (hasCode) Color.WHITE else subtleText
                     isOpaque = true
-                    background = if (hasCode) codeBadgeBg else JBColor(Color(0xD8, 0xD8, 0xD8), Color(0x33, 0x33, 0x33))
+                    background = if (hasCode) greenBadgeBg
+                                 else JBColor(Color(0xD8, 0xD8, 0xD8), Color(0x33, 0x33, 0x33))
                     border = JBUI.Borders.empty(2, 6, 2, 6)
                 }
 
-                val textCol = JPanel().apply {
-                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                val header = JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
                     isOpaque = false
-                    add(dateLabel)
-                    add(Box.createVerticalStrut(JBUI.scale(4)))
-                    add(previewLabel)
-                    add(Box.createVerticalStrut(JBUI.scale(6)))
-                    add(codeBadge)
+                    alignmentX = Component.LEFT_ALIGNMENT
+                    maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(28))
+                    val left = JPanel().apply {
+                        layout = BoxLayout(this, BoxLayout.X_AXIS)
+                        isOpaque = false
+                        add(idLabel)
+                        add(Box.createHorizontalStrut(JBUI.scale(10)))
+                        add(dateLabel)
+                    }
+                    add(left, BorderLayout.WEST)
+                    add(badge, BorderLayout.EAST)
                 }
 
-                val copyBtn = styledButton("Copy") { copyToClipboard(row.prompt) }
+                card.add(header)
+                card.add(Box.createVerticalStrut(JBUI.scale(10)))
+
+                // ── Two sub-cards stacked: PROMPT and CODE / CONTEXT ──────
+                val promptCard = subCard("PROMPT", row.prompt, claudeOrange)
+                val codeContent = row.generatedCode?.takeIf { it.isNotBlank() }
+                    ?: "No code reference yet.\nUse \"Add to prompt\" in OwnYourCode to attach one."
+                val codeCard = subCard("CODE / CONTEXT", codeContent,
+                    if (hasCode) JBColor(Color(0x2E, 0x7D, 0x42), Color(0x3A, 0xA8, 0x58)) else subtleText)
+
+                val splitRow = JPanel(java.awt.GridLayout(2, 1, 0, JBUI.scale(10))).apply {
+                    isOpaque = false
+                    alignmentX = Component.LEFT_ALIGNMENT
+                    maximumSize = Dimension(Int.MAX_VALUE, JBUI.scale(300))
+                    add(promptCard)
+                    add(codeCard)
+                }
+                card.add(splitRow)
+                card.add(Box.createVerticalStrut(JBUI.scale(10)))
+
+                // ── Footer buttons: Copy prompt | Copy code | ... Delete ──
+                val copyPromptBtn = styledButton("Copy prompt", primary = true) {
+                    copyToClipboard(row.prompt)
+                }
+                val copyCodeBtn = styledButton("Copy code") {
+                    copyToClipboard(row.generatedCode ?: "")
+                }.apply { isEnabled = hasCode }
+
                 val deleteBtn = styledButton("Delete") {
                     val confirm = JOptionPane.showConfirmDialog(
                         this@AiBuilderPanel,
-                        "Delete this saved prompt?",
+                        "Delete prompt #${row.id}?",
                         "Confirm",
                         JOptionPane.YES_NO_OPTION,
                     )
@@ -939,25 +1020,20 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
                     }
                 }
 
-                val btnCol = JPanel().apply {
-                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                val footer = JPanel().apply {
+                    layout = BoxLayout(this, BoxLayout.X_AXIS)
                     isOpaque = false
-                    add(copyBtn)
-                    add(Box.createVerticalStrut(JBUI.scale(4)))
+                    alignmentX = Component.LEFT_ALIGNMENT
+                    add(copyPromptBtn)
+                    add(Box.createHorizontalStrut(JBUI.scale(8)))
+                    add(copyCodeBtn)
+                    add(Box.createHorizontalGlue())
                     add(deleteBtn)
                 }
+                card.add(footer)
 
-                card.add(textCol, BorderLayout.CENTER)
-                card.add(btnCol, BorderLayout.EAST)
-
-                val wrapper = JPanel(BorderLayout()).apply {
-                    isOpaque = false
-                    border = JBUI.Borders.empty(0, 0, JBUI.scale(8), 0)
-                    add(card, BorderLayout.CENTER)
-                    alignmentX = LEFT_ALIGNMENT
-                    maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-                }
-                listPanel.add(wrapper)
+                listPanel.add(card)
+                listPanel.add(Box.createVerticalStrut(JBUI.scale(16)))
             }
             listPanel.revalidate()
             listPanel.repaint()
@@ -973,12 +1049,15 @@ class AiBuilderPanel(private val project: Project) : JPanel(BorderLayout()) {
 
         val scroll = JBScrollPane(listPanel).apply {
             border = JBUI.Borders.empty()
+            isOpaque = false
             verticalScrollBarPolicy = ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED
             horizontalScrollBarPolicy = ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER
-            preferredSize = Dimension(JBUI.scale(520), JBUI.scale(420))
+            preferredSize = Dimension(JBUI.scale(560), JBUI.scale(500))
         }
 
         val content = JPanel(BorderLayout(0, JBUI.scale(8))).apply {
+            isOpaque = true
+            background = sidePanelBg
             border = JBUI.Borders.empty(12)
             add(searchField, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
