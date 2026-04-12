@@ -41,7 +41,8 @@ object OpenAiDescriptionService {
                     "content",
                     "Audience: experienced developers. Answer in one or two sentences only—never more than two sentences. Cover behavior, side effects, and non-obvious details only. " +
                         "Be direct and dense—no filler, no setup, no restating the code. " +
-                        "Do not begin with phrases like \"The code\", \"This snippet\", \"Here\", or \"This function\"; start with the substance (e.g. what it computes, enforces, or calls).",
+                        "Do not begin with phrases like \"The code\", \"This snippet\", \"Here\", or \"This function\"; start with the substance (e.g. what it computes, enforces, or calls). " +
+                        "Whenever you name a function, method, class, or other identifier from the snippet, wrap it in ASCII backticks (e.g. `add`, `UserService`).",
                 ),
             )
             put(

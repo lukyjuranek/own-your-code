@@ -9,6 +9,7 @@ import com.github.lukyjuranek.ownyourcode.services.SnippetQuiz
 import com.github.lukyjuranek.ownyourcode.settings.OpenAiCredentials
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
+import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.util.ui.JBUI
@@ -23,11 +24,49 @@ import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JEditorPane
 import javax.swing.JPanel
-import javax.swing.JTextArea
+import javax.swing.JTextPane
 import javax.swing.SwingConstants
 import javax.swing.border.EmptyBorder
 import javax.swing.border.LineBorder
+
+private fun escapeForHtml(s: String): String =
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+private val descriptionBacktickCode = Regex("`([^`]+)`")
+
+private fun buildDescriptionCodeStyle(): String {
+    val bg = JBColor(Color(0xEE, 0xEE, 0xF6), Color(0x35, 0x35, 0x42))
+    return (
+        "font-family:JetBrains Mono,Consolas,monospace;font-size:90%;" +
+            "background-color:${ColorUtil.toHtmlColor(bg)};" +
+            "color:${ColorUtil.toHtmlColor(UIUtil.getLabelForeground())};" +
+            "padding:1px ${JBUI.scale(5)}px;border-radius:${JBUI.scale(4)}px;"
+        )
+}
+
+private fun wrapExplanationHtml(bodyInner: String): String =
+    "<html><head></head><body style=\"margin:0;\">$bodyInner</body></html>"
+
+private fun explanationPlainHtml(text: String): String =
+    wrapExplanationHtml(escapeForHtml(text))
+
+/** Renders paired `` `name` `` spans as inline code; other text is HTML-escaped. */
+private fun explanationFormattedHtml(text: String): String {
+    val sb = StringBuilder()
+    var last = 0
+    val style = buildDescriptionCodeStyle()
+    for (m in descriptionBacktickCode.findAll(text)) {
+        sb.append(escapeForHtml(text.substring(last, m.range.first)))
+        sb.append("<code style=\"$style\">")
+        sb.append(escapeForHtml(m.groupValues[1]))
+        sb.append("</code>")
+        last = m.range.last + 1
+    }
+    sb.append(escapeForHtml(text.substring(last)))
+    return wrapExplanationHtml(sb.toString())
+}
 
 /**
  * Below the snippet: AI explanation, AI quiz, action buttons.
@@ -71,13 +110,11 @@ fun createSnippetSidePanel(
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
     }
 
-    val explanationBody = JTextArea().apply {
-        lineWrap = true
-        wrapStyleWord = true
-        rows = 4
+    val explanationBody = JTextPane().apply {
+        contentType = "text/html"
         isEditable = false
         isOpaque = false
-        foreground = UIUtil.getLabelForeground()
+        putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, true)
         font = UIUtil.getLabelFont()
         border = JBUI.Borders.empty(0, 0, 0, 0)
     }
@@ -101,9 +138,6 @@ fun createSnippetSidePanel(
         true,
     )
     val answerClearBorder = EmptyBorder(2, 2, 2, 2)
-
-    fun escapeForHtml(s: String): String =
-        s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     val quizQuestionLabel = JBLabel().apply {
         foreground = quizFg
@@ -219,19 +253,24 @@ fun createSnippetSidePanel(
     }
 
     fun startDescriptionLoad() {
-        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
+        explanationBody.text = explanationPlainHtml(MyBundle.message("snippetDescriptionGenerating"))
         ApplicationManager.getApplication().executeOnPooledThread {
             val result = OpenAiDescriptionService.describe(filePath, snippetText)
             ApplicationManager.getApplication().invokeLater {
                 if (project.isDisposed) return@invokeLater
-                explanationBody.text = result.getOrElse { e ->
-                    when (e.message) {
-                        "missing_api_key" -> MyBundle.message("snippetDescriptionNoKey")
-                        else ->
-                            e.message?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: MyBundle.message("snippetDescriptionError")
-                    }
-                }
+                explanationBody.text = result.fold(
+                    onSuccess = { explanationFormattedHtml(it) },
+                    onFailure = { e ->
+                        explanationPlainHtml(
+                            when (e.message) {
+                                "missing_api_key" -> MyBundle.message("snippetDescriptionNoKey")
+                                else ->
+                                    e.message?.trim()?.takeIf { it.isNotEmpty() }
+                                        ?: MyBundle.message("snippetDescriptionError")
+                            },
+                        )
+                    },
+                )
                 revalidateUpwards(explanationCard)
             }
         }
@@ -271,14 +310,14 @@ fun createSnippetSidePanel(
         startDescriptionLoad()
         startQuizLoad()
     } else {
-        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
+        explanationBody.text = explanationPlainHtml(MyBundle.message("snippetDescriptionGenerating"))
         quizQuestionLabel.text = "<html><b>${escapeForHtml(MyBundle.message("snippetQuizGenerating"))}</b></html>"
         ApplicationManager.getApplication().executeOnPooledThread {
             val key = OpenAiCredentials.getApiKey()
             ApplicationManager.getApplication().invokeLater {
                 if (project.isDisposed) return@invokeLater
                 if (key.isNullOrBlank()) {
-                    explanationBody.text = MyBundle.message("snippetDescriptionNoKey")
+                    explanationBody.text = explanationPlainHtml(MyBundle.message("snippetDescriptionNoKey"))
                     quizQuestionLabel.text = MyBundle.message("snippetQuizNoKey")
                     revalidateUpwards(explanationCard)
                     revalidateUpwards(quizCard)
