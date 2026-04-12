@@ -15,11 +15,14 @@ import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.ScalableIcon
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindow
 import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.icons.AllIcons
 import com.intellij.ui.EditorTextField
+import com.intellij.ui.JBColor
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.ui.content.ContentFactory
@@ -37,8 +40,8 @@ import java.awt.Container
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
-import java.awt.AlphaComposite
 import java.awt.Graphics
+import java.awt.AlphaComposite
 import java.awt.Graphics2D
 import java.awt.RenderingHints
 import java.awt.LinearGradientPaint
@@ -53,6 +56,7 @@ import javax.swing.JLayeredPane
 import javax.swing.JPanel
 import javax.swing.BorderFactory
 import javax.swing.ScrollPaneConstants
+import javax.swing.Icon
 import javax.swing.SwingConstants
 import javax.swing.SwingUtilities
 
@@ -70,6 +74,16 @@ class OwnYourCodeFactory : ToolWindowFactory {
             border = JBUI.Borders.empty(0, 8, 8, 8)
             alignmentX = JPanel.LEFT_ALIGNMENT
             alignmentY = Component.TOP_ALIGNMENT
+        }
+
+        val defaultToolWindowIcon: Icon =
+            toolWindow.icon ?: AllIcons.Toolwindows.ToolWindowPalette
+
+        fun syncToolWindowBadgeIcon() {
+            if (project.isDisposed) return
+            val hasPending = tracker.blocks().isNotEmpty()
+            // Always use the same wrapper type so stripe scaling matches; only the dot toggles.
+            toolWindow.setIcon(ToolWindowIconWithBadge(defaultToolWindowIcon, hasPending))
         }
 
         val statsUnderstandingLabel = JBLabel().apply {
@@ -123,6 +137,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 statsUnderstandingLabel.text = MyBundle.message("statsUnderstandingLine", pct)
                 statsQuestionsLabel.text = MyBundle.message("statsQuestionsLine", answered, total)
             }
+            syncToolWindowBadgeIcon()
         }
 
         fun wrappingLabel(text: String) = JBLabel(text).apply {
@@ -417,17 +432,6 @@ class OwnYourCodeFactory : ToolWindowFactory {
         val panel = JPanel(BorderLayout()).apply {
             add(statsSection, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
-            add(
-                JPanel(FlowLayout(FlowLayout.CENTER, 0, JBUI.scale(6))).apply {
-                    isOpaque = false
-                    add(
-                        JButton(MyBundle.message("hideSections")).apply {
-                            addActionListener { tracker.hide() }
-                        },
-                    )
-                },
-                BorderLayout.SOUTH,
-            )
         }
 
         Disposer.register(
@@ -444,6 +448,48 @@ class OwnYourCodeFactory : ToolWindowFactory {
     }
 
     override fun shouldBeAvailable(project: Project) = true
+}
+
+/**
+ * Wraps the stripe icon with stable [getIconWidth]/[getIconHeight] and [ScalableIcon] behavior.
+ * When [showBadge] is true, draws a small dot inside the same bounds (no size change vs base-only).
+ */
+private class ToolWindowIconWithBadge(
+    private val base: Icon,
+    private val showBadge: Boolean,
+) : Icon, ScalableIcon {
+    override fun getScale(): Float = when (base) {
+        is ScalableIcon -> base.getScale()
+        else -> 1f
+    }
+
+    override fun scale(scaleFactor: Float): Icon {
+        val scaledBase = when (base) {
+            is ScalableIcon -> base.scale(scaleFactor)
+            else -> base
+        }
+        return ToolWindowIconWithBadge(scaledBase, showBadge)
+    }
+
+    override fun paintIcon(c: Component?, g: Graphics, x: Int, y: Int) {
+        base.paintIcon(c, g, x, y)
+        if (!showBadge) return
+        val g2 = g.create() as Graphics2D
+        try {
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            val d = JBUI.scale(5).coerceAtLeast(4)
+            val inset = JBUI.scale(1)
+            g2.color = JBColor(Color(0xDE, 0x37, 0x37), Color(0xFF, 0x52, 0x52))
+            val ox = (x + base.iconWidth - d - inset).coerceAtLeast(x)
+            g2.fillOval(ox, y + inset, d, d)
+        } finally {
+            g2.dispose()
+        }
+    }
+
+    override fun getIconWidth(): Int = base.iconWidth
+
+    override fun getIconHeight(): Int = base.iconHeight
 }
 
 /** File line indices in the gutter (buffer line 1 → [startLine1] in the project file). */

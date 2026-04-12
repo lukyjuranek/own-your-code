@@ -92,27 +92,6 @@ fun createSnippetSidePanel(
         }
     }
 
-    if (OpenAiCredentials.getApiKey().isNullOrBlank()) {
-        explanationBody.text = MyBundle.message("snippetDescriptionNoKey")
-    } else {
-        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val result = OpenAiDescriptionService.describe(filePath, snippetText)
-            ApplicationManager.getApplication().invokeLater {
-                if (project.isDisposed) return@invokeLater
-                explanationBody.text = result.getOrElse { e ->
-                    when (e.message) {
-                        "missing_api_key" -> MyBundle.message("snippetDescriptionNoKey")
-                        else ->
-                            e.message?.trim()?.takeIf { it.isNotEmpty() }
-                                ?: MyBundle.message("snippetDescriptionError")
-                    }
-                }
-                revalidateUpwards(explanationCard)
-            }
-        }
-    }
-
     val quizSurface = JBColor(Color(0xF2, 0xEF, 0xFA), Color(0x2A, 0x28, 0x33))
     val quizBorder = JBColor(Color(0xD4, 0xCF, 0xE8), Color(0x4A, 0x46, 0x58))
     val quizFg = JBColor(Color(0x2D, 0x26, 0x40), Color(0xE0, 0xDC, 0xF0))
@@ -239,9 +218,26 @@ fun createSnippetSidePanel(
         }
     }
 
-    if (OpenAiCredentials.getApiKey().isNullOrBlank()) {
-        quizQuestionLabel.text = MyBundle.message("snippetQuizNoKey")
-    } else {
+    fun startDescriptionLoad() {
+        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = OpenAiDescriptionService.describe(filePath, snippetText)
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                explanationBody.text = result.getOrElse { e ->
+                    when (e.message) {
+                        "missing_api_key" -> MyBundle.message("snippetDescriptionNoKey")
+                        else ->
+                            e.message?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: MyBundle.message("snippetDescriptionError")
+                    }
+                }
+                revalidateUpwards(explanationCard)
+            }
+        }
+    }
+
+    fun startQuizLoad() {
         quizQuestionLabel.text = "<html><b>${escapeForHtml(MyBundle.message("snippetQuizGenerating"))}</b></html>"
         ApplicationManager.getApplication().executeOnPooledThread {
             val result = OpenAiQuizService.generate(filePath, snippetText)
@@ -267,6 +263,29 @@ fun createSnippetSidePanel(
                     answerButtons.clear()
                 }
                 revalidateUpwards(quizCard)
+            }
+        }
+    }
+
+    if (OpenAiCredentials.getApiKeyFromEnvironment() != null) {
+        startDescriptionLoad()
+        startQuizLoad()
+    } else {
+        explanationBody.text = MyBundle.message("snippetDescriptionGenerating")
+        quizQuestionLabel.text = "<html><b>${escapeForHtml(MyBundle.message("snippetQuizGenerating"))}</b></html>"
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val key = OpenAiCredentials.getApiKey()
+            ApplicationManager.getApplication().invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (key.isNullOrBlank()) {
+                    explanationBody.text = MyBundle.message("snippetDescriptionNoKey")
+                    quizQuestionLabel.text = MyBundle.message("snippetQuizNoKey")
+                    revalidateUpwards(explanationCard)
+                    revalidateUpwards(quizCard)
+                } else {
+                    startDescriptionLoad()
+                    startQuizLoad()
+                }
             }
         }
     }

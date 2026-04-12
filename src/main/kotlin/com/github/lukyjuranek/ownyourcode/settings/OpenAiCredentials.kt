@@ -9,11 +9,21 @@ object OpenAiCredentials {
 
     private val credentialAttributes = CredentialAttributes(generateServiceName("OwnYourCode", "OpenAI API key"))
 
-    fun getApiKey(): String? {
-        val fromStore = PasswordSafe.instance.getPassword(credentialAttributes)?.trim().orEmpty()
-        if (fromStore.isNotEmpty()) return fromStore
+    /**
+     * Environment variable only — safe on the EDT. Does not touch [PasswordSafe].
+     */
+    fun getApiKeyFromEnvironment(): String? {
         val fromEnv = System.getenv("OPENAI_API_KEY")?.trim().orEmpty()
         return fromEnv.ifEmpty { null }
+    }
+
+    /**
+     * Environment first, then password safe. Do **not** call from the EDT when the env var is unset.
+     */
+    fun getApiKey(): String? {
+        getApiKeyFromEnvironment()?.let { return it }
+        val fromStore = PasswordSafe.instance.getPassword(credentialAttributes)?.trim().orEmpty()
+        return fromStore.ifEmpty { null }
     }
 
     fun setApiKey(value: String?) {
