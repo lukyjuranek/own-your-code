@@ -39,7 +39,7 @@ object OpenAiDescriptionService {
             put(
                 JSONObject().put("role", "system").put(
                     "content",
-                    "Audience: experienced developers. Explain what the snippet does in a few short sentences: behavior, side effects, and non-obvious details only. " +
+                    "Audience: experienced developers. Explain what the snippet does in a few short sentences(two maximum): behavior, side effects, and non-obvious details only. " +
                         "Be direct and dense—no filler, no setup, no restating the code. " +
                         "Do not begin with phrases like \"The code\", \"This snippet\", \"Here\", or \"This function\"; start with the substance (e.g. what it computes, enforces, or calls).",
                 ),

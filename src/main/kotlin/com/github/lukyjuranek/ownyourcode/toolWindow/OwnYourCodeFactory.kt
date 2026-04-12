@@ -131,11 +131,20 @@ class OwnYourCodeFactory : ToolWindowFactory {
 
         fun blockTitle(section: CodeSectionEvent): String {
             val shortName = Paths.get(section.filePath).fileName?.toString() ?: section.filePath
-            return if (section.startLine == section.endLine) {
+            val base = if (section.startLine == section.endLine) {
                 MyBundle.message("codeSectionBoxTitleOneLine", shortName, section.startLine)
             } else {
                 MyBundle.message("codeSectionBoxTitleRange", shortName, section.startLine, section.endLine)
             }
+            if (section.editedStartLine == section.startLine && section.editedEndLine == section.endLine) {
+                return base
+            }
+            val suffix = if (section.editedStartLine == section.editedEndLine) {
+                MyBundle.message("codeSectionEditedSuffixOne", section.editedStartLine)
+            } else {
+                MyBundle.message("codeSectionEditedSuffixRange", section.editedStartLine, section.editedEndLine)
+            }
+            return "$base $suffix"
         }
 
         fun textForSection(section: CodeSectionEvent): String {
@@ -160,7 +169,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 if (project.isDisposed) return@invokeLater
                 val vf = LocalFileSystem.getInstance().findFileByIoFile(File(section.filePath))
                     ?: return@invokeLater
-                val line0 = (section.startLine - 1).coerceAtLeast(0)
+                val line0 = (section.editedStartLine - 1).coerceAtLeast(0)
                 OpenFileDescriptor(project, vf, line0, 0).navigate(true)
             }
         }
