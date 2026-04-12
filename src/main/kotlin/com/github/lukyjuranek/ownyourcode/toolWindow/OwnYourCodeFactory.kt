@@ -76,8 +76,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
             alignmentY = Component.TOP_ALIGNMENT
         }
 
-        val defaultToolWindowIcon: Icon =
-            toolWindow.icon ?: AllIcons.Toolwindows.ToolWindowPalette
+        val defaultToolWindowIcon: Icon = AllIcons.Actions.Learn
 
         fun syncToolWindowBadgeIcon() {
             if (project.isDisposed) return
@@ -479,7 +478,7 @@ private class ToolWindowIconWithBadge(
             g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
             val d = JBUI.scale(5).coerceAtLeast(4)
             val inset = JBUI.scale(1)
-            g2.color = JBColor(Color(0xDE, 0x37, 0x37), Color(0xFF, 0x52, 0x52))
+            g2.color = JBColor(Color(0xE6, 0x5C, 0x00), Color(0xFF, 0xB7, 0x4D))
             val ox = (x + base.iconWidth - d - inset).coerceAtLeast(x)
             g2.fillOval(ox, y + inset, d, d)
         } finally {
