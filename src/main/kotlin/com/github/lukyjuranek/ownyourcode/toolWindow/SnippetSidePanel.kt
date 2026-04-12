@@ -1,6 +1,7 @@
 package com.github.lukyjuranek.ownyourcode.toolWindow
 
 import com.github.lukyjuranek.ownyourcode.MyBundle
+import com.github.lukyjuranek.ownyourcode.services.AiSuggestionsManager
 import com.github.lukyjuranek.ownyourcode.services.CodeSectionTrackerService
 import com.github.lukyjuranek.ownyourcode.services.OpenAiDescriptionService
 import com.github.lukyjuranek.ownyourcode.services.OpenAiQuizService
@@ -8,6 +9,7 @@ import com.github.lukyjuranek.ownyourcode.services.QuizUnderstandingService
 import com.github.lukyjuranek.ownyourcode.services.SnippetQuiz
 import com.github.lukyjuranek.ownyourcode.settings.OpenAiCredentials
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBColor
@@ -338,6 +340,9 @@ fun createSnippetSidePanel(
             addActionListener {
                 if (project.isDisposed) return@addActionListener
                 tracker.removeAt(blockIndex)
+                if (tracker.blocks().isEmpty()) {
+                    project.service<AiSuggestionsManager>().triggerCommitSuggestions(project)
+                }
             }
         }
         val accept = JButton(MyBundle.message("quizAccept")).apply {
@@ -360,6 +365,9 @@ fun createSnippetSidePanel(
                     understanding.recordCorrect()
                     onUnderstandingHeaderRefresh()
                     tracker.removeAt(blockIndex)
+                    if (tracker.blocks().isEmpty()) {
+                        project.service<AiSuggestionsManager>().triggerCommitSuggestions(project)
+                    }
                 } else {
                     understanding.recordWrong()
                     onUnderstandingHeaderRefresh()
