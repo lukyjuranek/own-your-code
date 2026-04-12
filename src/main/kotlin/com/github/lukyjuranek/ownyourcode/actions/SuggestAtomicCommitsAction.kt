@@ -3,9 +3,6 @@ package com.github.lukyjuranek.ownyourcode.actions
 import com.github.lukyjuranek.ownyourcode.services.AiCommitAnalyzerService
 import com.github.lukyjuranek.ownyourcode.services.AiSuggestionsManager
 import com.github.lukyjuranek.ownyourcode.services.DiffExtractorService
-import com.github.lukyjuranek.ownyourcode.services.SuggestedCommit
-import com.github.lukyjuranek.ownyourcode.ui.AiSuggestionsPanel
-import com.intellij.notification.NotificationType
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
@@ -14,7 +11,6 @@ import com.intellij.openapi.progress.ProgressManager
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.wm.ToolWindowManager
-import com.intellij.ui.content.ContentFactory
 
 class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
     override fun actionPerformed(e: AnActionEvent) {
@@ -47,18 +43,7 @@ class SuggestAtomicCommitsAction : AnAction("Suggest Atomic Commits") {
                     val toolWindow = ToolWindowManager.getInstance(project).getToolWindow("Commit")
                         ?: ToolWindowManager.getInstance(project).getToolWindow("Changes")
 
-                    toolWindow?.let { tw ->
-                        val contentManager = tw.contentManager
-                        var content = contentManager.findContent("AI Suggestions")
-
-                        if (content == null) {
-                            val panel = AiSuggestionsPanel(project)
-                            content = ContentFactory.getInstance().createContent(panel, "AI Suggestions", false)
-                            contentManager.addContent(content)
-                        }
-                        contentManager.setSelectedContent(content)
-                        tw.show()
-                    }
+                    toolWindow?.show()
                 }
             }
         })

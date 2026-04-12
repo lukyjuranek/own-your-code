@@ -2,6 +2,7 @@ package com.github.lukyjuranek.ownyourcode.ui
 
 import com.github.lukyjuranek.ownyourcode.services.AiSuggestionsManager
 import com.github.lukyjuranek.ownyourcode.services.SuggestedCommit
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.service
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.changes.ChangeListManager
@@ -13,12 +14,12 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JPanel
 
-class AiSuggestionsPanel(private val project: Project) : JPanel(BorderLayout()) {
+class AiSuggestionsPanel(private val project: Project, parentDisposable: Disposable) : JPanel(BorderLayout()) {
     private val contentPanel = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
 
     init {
         add(JBScrollPane(contentPanel), BorderLayout.CENTER)
-        project.messageBus.connect().subscribe(AiSuggestionsManager.SUGGESTIONS_CHANGED, object : AiSuggestionsManager.SuggestionsListener {
+        project.messageBus.connect(parentDisposable).subscribe(AiSuggestionsManager.SUGGESTIONS_CHANGED, object : AiSuggestionsManager.SuggestionsListener {
             override fun onSuggestionsChanged() { refreshSuggestions() }
         })
         refreshSuggestions()
