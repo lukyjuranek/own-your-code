@@ -43,7 +43,8 @@ class AiSuggestionsPanel(private val project: Project, parentDisposable: Disposa
     private fun createSuggestionCard(suggestion: SuggestedCommit) = JPanel(BorderLayout()).apply {
         border = JBUI.Borders.compound(JBUI.Borders.empty(5), JBUI.Borders.customLine(JBUI.CurrentTheme.ToolWindow.headerBackground(), 1))
         val header = JPanel(BorderLayout()).apply {
-            add(JBLabel("<html><b>${suggestion.message}</b> ${if (suggestion.isReady) "" else "<i>(WIP)</i>"}</html>"), BorderLayout.WEST)
+            val titleText = suggestion.title.ifBlank { suggestion.message }
+            add(JBLabel("<html><b>$titleText</b> ${if (suggestion.isReady) "" else "<i>(WIP)</i>"}</html>"), BorderLayout.WEST)
             add(JButton("Apply").apply {
                 addActionListener {
                     applySuggestion(suggestion)
@@ -54,7 +55,8 @@ class AiSuggestionsPanel(private val project: Project, parentDisposable: Disposa
         }
         add(header, BorderLayout.NORTH)
         val filesText = suggestion.files.joinToString("<br>") { "&nbsp;&nbsp;• $it" }
-        add(JBLabel("<html>$filesText</html>").apply { border = JBUI.Borders.empty(5, 10) }, BorderLayout.CENTER)
+        val reasoningHtml = if (suggestion.reasoning.isNotBlank()) "<br><br><i>Reasoning:</i><br>${suggestion.reasoning}" else ""
+        add(JBLabel("<html>$filesText$reasoningHtml</html>").apply { border = JBUI.Borders.empty(5, 10) }, BorderLayout.CENTER)
 
         maximumSize = java.awt.Dimension(Int.MAX_VALUE, preferredSize.height)
     }
@@ -62,7 +64,14 @@ class AiSuggestionsPanel(private val project: Project, parentDisposable: Disposa
     private fun applySuggestion(suggestion: SuggestedCommit) {
         val clm = ChangeListManager.getInstance(project)
         val name = if (suggestion.isReady) suggestion.message else "Work In Progress (AI Identified)"
-        val list = clm.findChangeList(name) ?: clm.addChangeList(name, "AI Suggested atomic commit")
+        val description = buildString {
+            append(suggestion.title)
+            if (suggestion.reasoning.isNotBlank()) {
+                append("\n\n")
+                append(suggestion.reasoning)
+            }
+        }.trim()
+        val list = clm.findChangeList(name) ?: clm.addChangeList(name, description)
         val changes = clm.allChanges.filter { ch -> suggestion.files.any { ch.virtualFile?.path?.endsWith(it) == true } }
         if (changes.isNotEmpty()) clm.moveChangesTo(list, *changes.toTypedArray())
     }
