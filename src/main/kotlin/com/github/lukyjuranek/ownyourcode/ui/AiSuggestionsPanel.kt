@@ -43,7 +43,13 @@ class AiSuggestionsPanel(private val project: Project) : JPanel(BorderLayout()) 
         border = JBUI.Borders.compound(JBUI.Borders.empty(5), JBUI.Borders.customLine(JBUI.CurrentTheme.ToolWindow.headerBackground(), 1))
         val header = JPanel(BorderLayout()).apply {
             add(JBLabel("<html><b>${suggestion.message}</b> ${if (suggestion.isReady) "" else "<i>(WIP)</i>"}</html>"), BorderLayout.WEST)
-            add(JButton("Apply").apply { addActionListener { applySuggestion(suggestion) } }, BorderLayout.EAST)
+            add(JButton("Apply").apply {
+                addActionListener {
+                    applySuggestion(suggestion)
+                    text = "Applied"
+                    isEnabled = false
+                }
+            }, BorderLayout.EAST)
         }
         add(header, BorderLayout.NORTH)
         val filesText = suggestion.files.joinToString("<br>") { "&nbsp;&nbsp;• $it" }
