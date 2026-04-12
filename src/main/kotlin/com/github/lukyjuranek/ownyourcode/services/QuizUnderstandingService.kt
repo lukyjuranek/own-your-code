@@ -1,6 +1,5 @@
 package com.github.lukyjuranek.ownyourcode.services
 
-import com.github.lukyjuranek.ownyourcode.MyBundle
 import com.intellij.openapi.components.BaseState
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.SimplePersistentStateComponent
@@ -28,28 +27,19 @@ class QuizUnderstandingService(@Suppress("UNUSED_PARAMETER") project: Project) :
         state.wrongAnswers = (state.wrongAnswers ?: 0) + 1
     }
 
-    /** Graded attempts (each Accept submit counts once). */
-    fun answeredCount(): Int = (state.correctAnswers ?: 0) + (state.wrongAnswers ?: 0)
+    /** Snippets cleared with a correct answer (wrong attempts do not increase this). */
+    fun answeredCount(): Int = state.correctAnswers ?: 0
 
     /**
-     * Understanding score among attempts: correct / (correct + wrong), as 0–100.
-     * Null if there are no attempts yet.
+     * Share of questions answered correctly: [answeredCount] / ([answeredCount] + [openEdits]).
+     * Each listed snippet is one open question until you answer correctly; wrong submits stay on the same question.
+     * Null when there is nothing to count (no correct completions and no open edits).
      */
-    fun understandingPercent(): Int? {
-        val c = state.correctAnswers ?: 0
-        val w = state.wrongAnswers ?: 0
-        val total = c + w
-        if (total == 0) return null
-        return ((100.0 * c) / total).roundToInt().coerceIn(0, 100)
-    }
-
-    /**
-     * [openEdits] = current number of snippet blocks still listed (unanswered challenges still visible).
-     */
-    fun formatHeaderLine(openEdits: Int): String {
-        val pct = understandingPercent() ?: return MyBundle.message("understandingStatsNone", openEdits)
+    fun answeredOutOfAllPercent(openEdits: Int): Int? {
         val answered = answeredCount()
-        return MyBundle.message("understandingStatsLine", pct, answered, openEdits)
+        val total = answered + openEdits
+        if (total == 0) return null
+        return ((100.0 * answered) / total).roundToInt().coerceIn(0, 100)
     }
 
     companion object {

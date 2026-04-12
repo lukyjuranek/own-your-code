@@ -74,6 +74,7 @@ fun createSnippetSidePanel(
     val explanationBody = JTextArea().apply {
         lineWrap = true
         wrapStyleWord = true
+        rows = 4
         isEditable = false
         isOpaque = false
         foreground = UIUtil.getLabelForeground()
@@ -133,6 +134,31 @@ fun createSnippetSidePanel(
         border = JBUI.Borders.empty(0, 0, JBUI.scale(10), 0)
     }
 
+    /** Slight minimum so “Generating…” doesn’t collapse to a hairline; real questions still size normally. */
+    val quizQuestionHost =
+        object : JPanel(BorderLayout()) {
+            init {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                add(quizQuestionLabel, BorderLayout.NORTH)
+            }
+
+            private fun minQuestionHeight(): Int {
+                val fm = quizQuestionLabel.getFontMetrics(quizQuestionLabel.font)
+                return fm.height + JBUI.scale(4)
+            }
+
+            override fun getPreferredSize(): Dimension {
+                val ps = super.getPreferredSize()
+                return Dimension(ps.width, maxOf(ps.height, minQuestionHeight()))
+            }
+
+            override fun getMinimumSize(): Dimension {
+                val ms = super.getMinimumSize()
+                return Dimension(ms.width, maxOf(ms.height, minQuestionHeight()))
+            }
+        }
+
     val quizAnswersPanel = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         isOpaque = false
@@ -160,7 +186,7 @@ fun createSnippetSidePanel(
         alignmentY = Component.TOP_ALIGNMENT
         maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
 
-        add(quizQuestionLabel)
+        add(quizQuestionHost)
         add(quizAnswersPanel)
         add(quizFeedbackLabel)
     }

@@ -8,6 +8,8 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.EditorKind
+import com.intellij.openapi.editor.LineNumberConverter
+import com.intellij.openapi.editor.LogicalPosition
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
@@ -34,6 +36,8 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.AlphaComposite
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
@@ -47,8 +51,10 @@ import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
+import javax.swing.BorderFactory
 import javax.swing.ScrollPaneConstants
 import javax.swing.SwingConstants
+import javax.swing.SwingUtilities
 
 class OwnYourCodeFactory : ToolWindowFactory {
 
@@ -66,17 +72,57 @@ class OwnYourCodeFactory : ToolWindowFactory {
             alignmentY = Component.TOP_ALIGNMENT
         }
 
-        val understandingLabel = JBLabel().apply {
+        val statsUnderstandingLabel = JBLabel().apply {
             setAllowAutoWrapping(true)
-            border = JBUI.Borders.empty(8, 8, 4, 8)
-            foreground = UIUtil.getLabelDisabledForeground()
             alignmentX = Component.LEFT_ALIGNMENT
-            verticalAlignment = SwingConstants.TOP
+            foreground = UIUtil.getLabelForeground()
+            font = font.deriveFont(Font.BOLD)
         }
+        val statsQuestionsLabel = JBLabel().apply {
+            setAllowAutoWrapping(true)
+            alignmentX = Component.LEFT_ALIGNMENT
+            foreground = UIUtil.getLabelForeground()
+            border = JBUI.Borders.empty(JBUI.scale(4), 0, 0, 0)
+        }
+        val statsSection =
+            object : JPanel() {
+                init {
+                    layout = BoxLayout(this, BoxLayout.Y_AXIS)
+                    alignmentX = Component.LEFT_ALIGNMENT
+                    alignmentY = Component.TOP_ALIGNMENT
+                    border = BorderFactory.createCompoundBorder(
+                        BorderFactory.createMatteBorder(
+                            0,
+                            0,
+                            1,
+                            0,
+                            JBUI.CurrentTheme.CustomFrameDecorations.separatorForeground(),
+                        ),
+                        JBUI.Borders.empty(8, 8, 8, 8),
+                    )
+                    add(statsUnderstandingLabel)
+                    add(statsQuestionsLabel)
+                }
 
-        fun refreshUnderstandingHeader() {
+                override fun getMaximumSize(): Dimension {
+                    val pref = preferredSize
+                    return Dimension(Int.MAX_VALUE, pref.height)
+                }
+            }
+
+        fun refreshStatsSection() {
             if (project.isDisposed) return
-            understandingLabel.text = understandingStats.formatHeaderLine(tracker.blocks().size)
+            val open = tracker.blocks().size
+            val answered = understandingStats.answeredCount()
+            val total = answered + open
+            val pct = understandingStats.answeredOutOfAllPercent(open)
+            if (pct == null) {
+                statsUnderstandingLabel.text = MyBundle.message("statsNoActivityUnderstanding")
+                statsQuestionsLabel.text = MyBundle.message("statsNoActivityQuestions")
+            } else {
+                statsUnderstandingLabel.text = MyBundle.message("statsUnderstandingLine", pct)
+                statsQuestionsLabel.text = MyBundle.message("statsQuestionsLine", answered, total)
+            }
         }
 
         fun wrappingLabel(text: String) = JBLabel(text).apply {
@@ -164,9 +210,10 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 editor.settings.apply {
                     isUseSoftWraps = false
                     isCaretRowShown = false
-                    isLineNumbersShown = false
                     isFoldingOutlineShown = false
                 }
+                configureSnippetEditorLineNumbers(editor, section.startLine, section.endLine)
+                configureSnippetEditorNoVirtualTail(editor)
                 editor.component.border = JBUI.Borders.empty()
                 val lh = editor.lineHeight.coerceAtLeast(JBUI.scale(16))
                 val h = sizeSnippetHolder(lh, lines)
@@ -197,8 +244,9 @@ class OwnYourCodeFactory : ToolWindowFactory {
                     addSettingsProvider { ed ->
                         ed.settings.isUseSoftWraps = false
                         ed.settings.isCaretRowShown = false
-                        ed.settings.isLineNumbersShown = false
                         ed.settings.isFoldingOutlineShown = false
+                        configureSnippetEditorLineNumbers(ed, section.startLine, section.endLine)
+                        configureSnippetEditorNoVirtualTail(ed)
                     }
                 }
                 val lh = JBUI.scale(18)
@@ -276,7 +324,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
                 section.filePath,
                 blockIndex,
                 tracker,
-                ::refreshUnderstandingHeader,
+                ::refreshStatsSection,
             )
             val contentRow = JPanel().apply {
                 layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -360,7 +408,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
             }
             listPanel.revalidate()
             listPanel.repaint()
-            refreshUnderstandingHeader()
+            refreshStatsSection()
         }
 
         rebuild(tracker.blocks())
@@ -384,7 +432,7 @@ class OwnYourCodeFactory : ToolWindowFactory {
         }
 
         val panel = JPanel(BorderLayout()).apply {
-            add(understandingLabel, BorderLayout.NORTH)
+            add(statsSection, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
             add(
                 JPanel(FlowLayout(FlowLayout.CENTER, 0, JBUI.scale(6))).apply {
@@ -415,6 +463,49 @@ class OwnYourCodeFactory : ToolWindowFactory {
     override fun shouldBeAvailable(project: Project) = true
 }
 
+/** File line indices in the gutter (buffer line 1 → [startLine1] in the project file). */
+private fun configureSnippetEditorLineNumbers(editor: Editor, startLine1: Int, endLine1: Int) {
+    val maxShown = maxOf(startLine1, endLine1)
+    editor.gutter.setLineNumberConverter(
+        object : LineNumberConverter {
+            override fun convert(editor: Editor, lineNumber: Int): Int? =
+                startLine1 + (lineNumber - 1)
+
+            override fun getMaxLineNumber(editor: Editor): Int? = maxShown
+        },
+    )
+    editor.settings.isLineNumbersShown = true
+}
+
+/** Disables IntelliJ’s extra scrollable area below/after the last line for snippet editors only. */
+private fun configureSnippetEditorNoVirtualTail(editor: Editor) {
+    editor.settings.apply {
+        additionalLinesCount = 0
+        additionalColumnsCount = 0
+        isAdditionalPageAtBottom = false
+    }
+}
+
+/**
+ * Bottom Y of the last document line in [scrollPane]'s coordinates, for aligning overlays (e.g. fade).
+ * Returns null if the editor is not yet in the scroll hierarchy or conversion fails.
+ */
+private fun textBottomYInScrollPane(editor: Editor, scrollPane: JBScrollPane): Int? {
+    if (editor.isDisposed) return null
+    val doc = editor.document
+    if (doc.lineCount < 1) return null
+    val lastLine0 = doc.lineCount - 1
+    val p = editor.logicalPositionToXY(LogicalPosition(lastLine0, 0))
+    val content = editor.contentComponent
+    if (!content.isShowing) return null
+    return try {
+        val pt = SwingUtilities.convertPoint(content, 0, p.y + editor.lineHeight, scrollPane)
+        pt.y.coerceAtLeast(0)
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+}
+
 private const val SNIPPET_COLLAPSED_LINES = 15
 
 /**
@@ -433,19 +524,28 @@ private fun snippetHeadLines(text: String, lineCount: Int): String {
 }
 
 /**
- * Capped-height snippet area: [scrollPane] fills the box; expand/collapse sits on a bottom overlay
- * inside the same bounds (with an optional fade above the control when collapsed).
+ * Capped-height snippet scroll: [scrollPane] fills a [JLayeredPane]; when [drawFade] is true, a gradient
+ * strip is drawn along the bottom edge of that pane only (expand/collapse lives outside, below this host).
  */
 private class SnippetEditorChromeHost(
     private val scrollPane: JBScrollPane,
-    private val lineHeightPx: Int,
+    lineHeightPx: Int,
     private val baseColor: () -> Color,
-    private val toggle: JButton,
 ) : JPanel(BorderLayout()) {
 
     var minWidthPx: Int = JBUI.scale(80)
     var capHeightPx: Int = JBUI.scale(40)
     var drawFade: Boolean = false
+
+    /** Updated when the editor lays out (e.g. line numbers on) so fade height matches real rows. */
+    var lineHeightForFade: Int = lineHeightPx
+
+    /**
+     * Bottom of the last text line in [scrollPane] coordinates; when non-null and [drawFade] is true,
+     * the fade strip aligns its bottom to this value so the gradient sits on the last line instead
+     * of on empty space below shorter documents.
+     */
+    var fadeContentBottomY: Int? = null
 
     private val layered = JLayeredPane().apply {
         isOpaque = false
@@ -454,9 +554,9 @@ private class SnippetEditorChromeHost(
     }
 
     private val fadeHeightPx: Int
-        get() = (lineHeightPx * 2.5f).toInt().coerceIn(JBUI.scale(16), JBUI.scale(56))
+        get() = (lineHeightForFade * 2.5f * 3f).toInt().coerceIn(JBUI.scale(48), JBUI.scale(168))
 
-    private val overlay = object : JPanel() {
+    private val fadeStrip = object : JPanel() {
         init {
             isOpaque = false
             layout = null
@@ -465,25 +565,34 @@ private class SnippetEditorChromeHost(
         override fun paintComponent(g: Graphics) {
             super.paintComponent(g)
             if (!drawFade || width <= 0 || height <= 0) return
-            val fh = fadeHeightPx.coerceAtMost(height)
+            val fh = height.coerceAtMost(fadeHeightPx)
             if (fh <= 0) return
             val base = baseColor()
             val g2 = g.create() as Graphics2D
-            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val top = Color(base.red, base.green, base.blue, 0)
-            val mid = Color(base.red, base.green, base.blue, 140)
-            val bottom = Color(base.red, base.green, base.blue, 255)
-            val paint = LinearGradientPaint(
-                0f,
-                0f,
-                0f,
-                fh.toFloat(),
-                floatArrayOf(0f, 0.35f, 1f),
-                arrayOf(top, mid, bottom),
-            )
-            g2.paint = paint
-            g2.fillRect(0, 0, width, fh)
-            g2.dispose()
+            try {
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g2.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+                g2.setRenderingHint(
+                    RenderingHints.KEY_ALPHA_INTERPOLATION,
+                    RenderingHints.VALUE_ALPHA_INTERPOLATION_QUALITY,
+                )
+                g2.composite = AlphaComposite.SrcOver
+                val top = Color(base.red, base.green, base.blue, 0)
+                val mid = Color(base.red, base.green, base.blue, 140)
+                val bottom = Color(base.red, base.green, base.blue, 255)
+                val paint = LinearGradientPaint(
+                    0f,
+                    0f,
+                    0f,
+                    fh.toFloat(),
+                    floatArrayOf(0f, 0.35f, 1f),
+                    arrayOf(top, mid, bottom),
+                )
+                g2.paint = paint
+                g2.fillRect(0, 0, width, fh)
+            } finally {
+                g2.dispose()
+            }
         }
     }
 
@@ -492,13 +601,15 @@ private class SnippetEditorChromeHost(
         alignmentX = Component.LEFT_ALIGNMENT
         alignmentY = Component.TOP_ALIGNMENT
         layered.alignmentY = Component.TOP_ALIGNMENT
-        overlay.add(toggle)
         layered.add(scrollPane, JLayeredPane.DEFAULT_LAYER)
-        layered.add(overlay, JLayeredPane.DRAG_LAYER)
+        layered.add(fadeStrip, JLayeredPane.DRAG_LAYER)
         add(layered, BorderLayout.CENTER)
         layered.addComponentListener(
             object : ComponentAdapter() {
-                override fun componentResized(e: ComponentEvent) = layoutChrome()
+                override fun componentResized(e: ComponentEvent) {
+                    layoutChrome()
+                    fadeStrip.repaint()
+                }
             },
         )
     }
@@ -508,19 +619,33 @@ private class SnippetEditorChromeHost(
         val h = layered.height
         if (w <= 0 || h <= 0) return
         scrollPane.setBounds(0, 0, w, h)
-        toggle.setSize(toggle.preferredSize.width, toggle.preferredSize.height)
-        val th = toggle.height
-        val tw = toggle.width
-        val barH = (th + JBUI.scale(6)).coerceAtLeast(JBUI.scale(22))
-        val overlayH = if (drawFade) {
-            (fadeHeightPx + barH).coerceAtMost(h)
+        if (drawFade) {
+            val fhMax = fadeHeightPx.coerceAtMost(h)
+            if (fhMax > 0) {
+                fadeStrip.isVisible = true
+                val targetBottom = minOf(h, fadeContentBottomY ?: h).coerceAtLeast(0)
+                var stripH = fhMax
+                var y = targetBottom - stripH
+                if (y < 0) {
+                    stripH = targetBottom.coerceAtMost(fhMax).coerceAtLeast(0)
+                    y = 0
+                }
+                fadeStrip.setBounds(0, y, w, stripH)
+            } else {
+                fadeStrip.isVisible = false
+                fadeStrip.setBounds(0, 0, 0, 0)
+            }
         } else {
-            barH.coerceAtMost(h)
+            fadeStrip.isVisible = false
+            fadeStrip.setBounds(0, 0, 0, 0)
         }
-        val y = h - overlayH
-        overlay.setBounds(0, y, w, overlayH)
-        val inset = JBUI.scale(8)
-        toggle.setLocation((w - tw - inset).coerceAtLeast(inset), overlayH - barH + (barH - th) / 2)
+    }
+
+    /** Position the fade strip after [capHeightPx] or parent layout changes. */
+    fun syncChromeLayout() {
+        layoutChrome()
+        repaint()
+        fadeStrip.repaint()
     }
 
     override fun getPreferredSize(): Dimension = Dimension(minWidthPx, capHeightPx)
@@ -531,8 +656,9 @@ private class SnippetEditorChromeHost(
 }
 
 /**
- * Long snippets: collapsed preview loads only the first [COLLAPSED_LINE_LIMIT] lines into the editor;
- * the full text is kept in [fullSnippetText]. Expand restores the full document so scrolling works.
+ * Long snippets: collapsed preview loads the first [COLLAPSED_DOCUMENT_LINES] lines into the editor
+ * inside a viewport sized for [COLLAPSED_LINE_LIMIT] rows. The full text is kept in [fullSnippetText];
+ * expand restores the full document so scrolling works.
  */
 private class SnippetCollapseHost(
     private val project: Project,
@@ -553,10 +679,26 @@ private class SnippetCollapseHost(
     private val toggle = JButton().apply {
         horizontalAlignment = SwingConstants.TRAILING
         border = JBUI.Borders.empty(0, 0, 0, 0)
+        margin = JBUI.insets(4, 10, 4, 10)
         isFocusable = false
         isOpaque = false
         isBorderPainted = false
     }
+
+    private val expandCollapseRow =
+        object : JPanel(FlowLayout(FlowLayout.TRAILING, 0, 0)) {
+            init {
+                isOpaque = false
+                alignmentX = Component.LEFT_ALIGNMENT
+                border = JBUI.Borders.empty(JBUI.scale(4), JBUI.scale(8), 0, JBUI.scale(8))
+                add(toggle)
+            }
+
+            override fun getMaximumSize(): Dimension {
+                val p = preferredSize
+                return Dimension(Int.MAX_VALUE, p.height)
+            }
+        }
 
     private val chromeHost = SnippetEditorChromeHost(
         scrollPane,
@@ -567,7 +709,6 @@ private class SnippetCollapseHost(
                 ?: scrollPane.viewport?.background
                 ?: UIUtil.getPanelBackground()
         },
-        toggle,
     )
 
     init {
@@ -576,6 +717,13 @@ private class SnippetCollapseHost(
         alignmentY = Component.TOP_ALIGNMENT
         add(
             chromeHost.apply {
+                alignmentX = Component.LEFT_ALIGNMENT
+                alignmentY = Component.TOP_ALIGNMENT
+            },
+        )
+        add(
+            expandCollapseRow.apply {
+                alignmentX = Component.LEFT_ALIGNMENT
                 alignmentY = Component.TOP_ALIGNMENT
             },
         )
@@ -592,13 +740,19 @@ private class SnippetCollapseHost(
 
     override fun getMinimumSize(): Dimension = Dimension(outerPrefW, minOf(outerPrefH, JBUI.scale(40)))
 
-    private fun heightForVisibleLines(visibleLines: Int): Int = lineHeightPx * visibleLines + padY
+    /** Line rows × height + small slack (uses [lineHeightPx] from construction). */
+    private fun heightForVisibleLines(lineHeight: Int, visibleLines: Int): Int =
+        lineHeight * visibleLines + padY
 
     private fun applyDocumentForCollapse(collapsed: Boolean) {
         if (project.isDisposed) return
         val doc = diskEditor?.document ?: editorTextField?.document ?: return
         val desired =
-            if (collapsed) snippetHeadLines(fullSnippetText, COLLAPSED_LINE_LIMIT) else fullSnippetText
+            if (collapsed) {
+                snippetHeadLines(fullSnippetText, COLLAPSED_DOCUMENT_LINES)
+            } else {
+                fullSnippetText
+            }
         if (doc.charsSequence.contentEquals(desired)) return
         WriteCommandAction.runWriteCommandAction(project) {
             if (!project.isDisposed) {
@@ -609,10 +763,18 @@ private class SnippetCollapseHost(
 
     private fun applyState() {
         val collapsed = !expanded && totalLines > COLLAPSED_LINE_LIMIT
-        val visibleLines = if (collapsed) COLLAPSED_LINE_LIMIT else totalLines
-        val snippetH = heightForVisibleLines(visibleLines)
-
         applyDocumentForCollapse(collapsed)
+
+        val ed = diskEditor ?: editorTextField?.editor
+        val lhLive = ed?.lineHeight?.coerceAtLeast(JBUI.scale(16)) ?: lineHeightPx
+        chromeHost.lineHeightForFade = lhLive
+
+        val visibleLines =
+            when {
+                !collapsed -> totalLines
+                else -> COLLAPSED_LINE_LIMIT
+            }
+        val snippetH = heightForVisibleLines(lhLive, visibleLines)
 
         scrollPane.verticalScrollBarPolicy = if (collapsed) {
             ScrollPaneConstants.VERTICAL_SCROLLBAR_NEVER
@@ -639,8 +801,13 @@ private class SnippetCollapseHost(
         chromeHost.minWidthPx = minW
         chromeHost.capHeightPx = snippetH
         chromeHost.drawFade = collapsed
-        chromeHost.repaint()
-        chromeHost.layoutChrome()
+        chromeHost.fadeContentBottomY =
+            if (collapsed) {
+                ed?.let { textBottomYInScrollPane(it, scrollPane) }
+            } else {
+                null
+            }
+        chromeHost.syncChromeLayout()
 
         scrollPane.preferredSize = Dimension(minW, snippetH)
         scrollPane.maximumSize = Dimension(Int.MAX_VALUE, snippetH)
@@ -657,10 +824,29 @@ private class SnippetCollapseHost(
         }
 
         outerPrefW = minW
-        outerPrefH = snippetH
+        expandCollapseRow.invalidate()
+        outerPrefH = snippetH + expandCollapseRow.preferredSize.height
 
         revalidate()
         parent?.revalidate()
+        chromeHost.syncChromeLayout()
+
+        if (collapsed) {
+            SwingUtilities.invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (!expanded && totalLines > COLLAPSED_LINE_LIMIT) {
+                    val ed2 = diskEditor ?: editorTextField?.editor
+                    chromeHost.fadeContentBottomY = ed2?.let { textBottomYInScrollPane(it, scrollPane) }
+                    chromeHost.syncChromeLayout()
+                }
+            }
+        }
+        if (collapsed && editorTextField != null && ed == null) {
+            SwingUtilities.invokeLater {
+                if (project.isDisposed) return@invokeLater
+                if (editorTextField?.editor != null) applyState()
+            }
+        }
     }
 
     fun disposeEditors() {
@@ -677,7 +863,14 @@ private class SnippetCollapseHost(
     }
 
     companion object {
+        /** When to offer expand/collapse; viewport height uses this many rows when collapsed. */
         const val COLLAPSED_LINE_LIMIT = SNIPPET_COLLAPSED_LINES
+
+        /**
+         * Lines of source loaded in collapsed mode — one fewer than [COLLAPSED_LINE_LIMIT] so the
+         * document never occupies an extra logical line (e.g. trailing newline) beyond the fixed viewport.
+         */
+        const val COLLAPSED_DOCUMENT_LINES = SNIPPET_COLLAPSED_LINES - 1
     }
 }
 
