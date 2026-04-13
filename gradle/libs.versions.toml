@@ -10,7 +10,7 @@ intelliJPlatform = "2.13.1"
 kotlin = "2.3.20"
 kover = "0.9.7"
 qodana = "2025.3.2"
-kotlinx-serialization = "1.8.0"
+kotlinx-serialization = "1.11.0"
 
 [libraries]
 json = { group = "org.json", name = "json", version.ref = "json" }
